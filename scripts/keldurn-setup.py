@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Provision the project-local Fedora SDK and pinned Rust only with --install."""
+"""Inspect existing Rust and validate or explicitly provision the local SDK."""
 
 import argparse
 import json
@@ -35,9 +35,40 @@ def output(*args):
     return run(*args, capture_output=True).stdout.strip()
 
 
-def default_sdk():
+def project_dir():
     common = output("git", "-C", str(ROOT), "rev-parse", "--path-format=absolute", "--git-common-dir")
-    return Path(common).parent / ".keldurn-sdk"
+    return Path(common).parent
+
+
+def project_path(path):
+    resolved = path.resolve()
+    if not resolved.is_relative_to(project_dir().resolve()):
+        raise RuntimeError(f"Path is outside the project; explicit user approval is required: {path}")
+    return resolved
+
+
+def installed_toolchain():
+    version = tomllib.loads((ROOT / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
+    rustup_home = Path(os.environ.get("RUSTUP_HOME", Path.home() / ".rustup"))
+    binaries = rustup_home / "toolchains" / f"{version}-x86_64-unknown-linux-gnu" / "bin"
+    for name in ("cargo", "rustc", "rustdoc", "rustfmt", "cargo-fmt", "clippy-driver", "cargo-clippy"):
+        if not os.access(binaries / name, os.X_OK):
+            raise RuntimeError(f"Pinned Rust {version} component {name} is unavailable. "
+                               "Ask for explicit user approval before installing or updating a toolchain.")
+    return binaries
+
+
+def prepare_build_dirs():
+    project = project_dir()
+    directories = [project / "target", project / ".build/cargo-home", project / ".build/tmp",
+                   project / ".build/cache/sccache", project / ".build/cache/ccache",
+                   project / ".build/cache/python"]
+    directories += [project / ".build/xdg" / name for name in ("cache", "config", "data", "state")]
+    for directory in directories:
+        project_path(directory)
+    for directory in directories:
+        directory.mkdir(parents=True, exist_ok=True)
+    return project
 
 
 def package_specs():
@@ -45,6 +76,7 @@ def package_specs():
 
 
 def check_sdk(sdk, verify_marker=True):
+    project_path(sdk)
     for _, (runtime, version) in PACKAGES.items():
         actual = output("rpm", "-q", "--qf", "%{VERSION}-%{RELEASE}.%{ARCH}", runtime + ".x86_64")
         if actual != version + ".x86_64":
@@ -99,6 +131,7 @@ def extract_rpm(rpm, stage):
 
 
 def install_sdk(sdk):
+    project_path(sdk)
     if sdk.exists():
         if not (sdk / "ready.json").is_file():
             raise RuntimeError(f"Refusing to overwrite existing incomplete SDK: {sdk}")
@@ -116,6 +149,7 @@ def install_sdk(sdk):
         specs = package_specs()
         run("dnf", "--repo=fedora", "--repo=updates",
             f"--setopt=cachedir={stage / 'dnf-cache'}", f"--setopt=logdir={stage / 'dnf-logs'}",
+            f"--setopt=persistdir={stage / 'dnf-state'}",
             "download", f"--destdir={downloads}", *specs)
         for name, (_, version) in PACKAGES.items():
             rpm = downloads / f"{name}-{version}.x86_64.rpm"
@@ -140,7 +174,7 @@ def install_sdk(sdk):
             path.unlink()
             path.symlink_to(runtime)
         check_sdk(stage, verify_marker=False)
-        for directory in (downloads, stage / "dnf-cache", stage / "dnf-logs"):
+        for directory in (downloads, stage / "dnf-cache", stage / "dnf-logs", stage / "dnf-state"):
             if directory.exists():
                 shutil.rmtree(directory)
         (stage / "ready.json").write_text(json.dumps({"packages": specs}, indent=2) + "\n")
@@ -151,19 +185,31 @@ def install_sdk(sdk):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk", type=Path, help="SDK directory shared by project worktrees")
-    parser.add_argument("--install", action="store_true", help="download and provision SDK and Rust")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--install", action="store_true", help="provision the project SDK only; never install Rust")
+    mode.add_argument("--toolchain-bin", action="store_true", help="print the existing pinned toolchain path")
+    mode.add_argument("--prepare-build-dirs", action="store_true", help="create project-local build/cache directories")
     args = parser.parse_args()
-    sdk = (args.sdk or default_sdk()).resolve()
+    binaries = installed_toolchain()
+    if args.toolchain_bin:
+        print(binaries)
+        return
+    if args.prepare_build_dirs:
+        print(prepare_build_dirs())
+        return
+    sdk = project_path(args.sdk or project_dir() / ".keldurn-sdk")
     if not args.install:
         check_sdk(sdk)
         return
+    project = prepare_build_dirs()
+    os.environ.update({
+        "CARGO_HOME": str(project / ".build/cargo-home"),
+        "TMPDIR": str(project / ".build/tmp"), "TMP": str(project / ".build/tmp"),
+        "TEMP": str(project / ".build/tmp"),
+        **{f"XDG_{name.upper()}_HOME": str(project / ".build/xdg" / name)
+           for name in ("cache", "config", "data", "state")},
+    })
     install_sdk(sdk)
-    pin = tomllib.loads((ROOT / "rust-toolchain.toml").read_text())["toolchain"]
-    rustup = shutil.which("rustup") or str(
-        Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")) / "bin/rustup"
-    )
-    run(rustup, "toolchain", "install", pin["channel"], "--profile", "minimal",
-        "--component", ",".join(pin["components"]), "--no-self-update")
 
 
 if __name__ == "__main__":

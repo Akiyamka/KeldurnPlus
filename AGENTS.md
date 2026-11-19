@@ -1,4 +1,26 @@
-# benilla
+# Keldurn fork: local execution rules
+
+These rules override conflicting upstream workflow/setup instructions below.
+
+- Work only inside `/path/to/workspace`, including this repository and its
+  worktrees. Any write outside that tree requires separate explicit user approval
+  before execution, including system packages, toolchain installs, user-global
+  caches, shell profiles, credentials and keyring state. Reading existing tools
+  and caches is allowed; do not treat general task approval as approval to modify
+  the host.
+- Run builds/tests through `bash scripts/keldurn-build-env.sh ...`. It selects
+  already-installed pinned Rust binaries directly and confines Cargo, target,
+  temporary files, Python/cache wrappers and XDG writable paths to the project.
+  Do not invoke rustup shims or change HOME/CODEX_HOME to simulate isolation.
+- Global Cargo registry data may be copied/reflinked into the project cache;
+  do not hardlink it, mutate its source, or copy credentials/global Cargo config.
+- Each implementation agent works in its own branch/worktree. Root reviews
+  agent results and merges reviewed branches locally; agents never merge their
+  own work into main or publish code without an explicit request.
+- Keep the official Keldurn install read-only. No unattended login to the player's
+  account; no asset/token/session files in Git.
+
+# Upstream benilla instructions
 
 A from-scratch World of Warcraft 1.12.1 client in Rust and Bevy. The reference client is the
 spec: benilla is a faithful, modern implementation of it, not a place to get creative.

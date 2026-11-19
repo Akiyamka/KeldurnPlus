@@ -27,9 +27,8 @@ def main():
     args = parser.parse_args()
     pin = tomllib.loads((ROOT / "rust-toolchain.toml").read_text())["toolchain"]
     version = pin["channel"]
-    rustup = shutil.which("rustup") or str(
-        Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")) / "bin/rustup"
-    )
+    rust_home = Path(os.environ.get("RUSTUP_HOME", Path.home() / ".rustup"))
+    binaries = rust_home / "toolchains" / f"{version}-x86_64-unknown-linux-gnu" / "bin"
     missing = []
     if shutil.which("rpm"):
         missing = [p for p in PACKAGES if run("rpm", "-q", p)[0]]
@@ -37,7 +36,7 @@ def main():
         print("Fedora RPM inventory unavailable; package commands are not applicable.")
     if args.commands:
         print("# Commands below are printed, not executed.")
-        print("python3 scripts/keldurn-setup.py --install")
+        print("python3 scripts/keldurn-setup.py")
         print("bash scripts/keldurn-build-env.sh python3 scripts/keldurn-host-check.py")
         return 0
 
@@ -45,15 +44,10 @@ def main():
     print(f"Project: {ROOT}")
     print(f"Host: {platform.system()} {platform.machine()}")
     print(f"Pinned Rust: {version}; components: {', '.join(pin.get('components', []))}")
-    if Path(rustup).is_file():
-        code, output = run(rustup, "toolchain", "list")
-        print(f"Installed toolchains:\n{output}")
-        if code or not any(
-            line.startswith(version + "-") for line in output.splitlines()
-        ):
-            problems.append(f"Rust {version} is not installed")
+    if (binaries / "rustc").is_file():
+        print(f"Existing Rust binaries: {binaries}")
     else:
-        problems.append("rustup is not installed")
+        problems.append(f"Rust {version} unavailable; installing it requires explicit user approval")
     for tool in ("cc", "pkg-config"):
         print(f"{tool}: {shutil.which(tool) or 'missing'}")
         if not shutil.which(tool):

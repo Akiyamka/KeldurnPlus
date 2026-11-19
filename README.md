@@ -1,3 +1,12 @@
+# Keldurn Linux fork
+
+Project root: `/path/to/workspace/keldurn-linux`; worktrees live beside it.
+Read [the local setup instructions](docs/KELDURN-SETUP.md) before building.
+Use `bash scripts/keldurn-build-env.sh cargo ...` so caches, temporary files and
+build artifacts remain inside the project. Existing Rust 1.98.1 is read directly;
+the setup scripts do not install or update a user-global toolchain. Any write
+outside `/path/to/workspace` requires separate explicit user approval.
+
 # benilla — Everwood graphics
 
 A graphics fork of [**benilla**](https://github.com/samwhosung/benilla), the from-scratch World of Warcraft
