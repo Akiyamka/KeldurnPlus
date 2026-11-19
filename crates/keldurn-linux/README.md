@@ -72,8 +72,12 @@ Open **Dungeons** on screen or type `/kfinder`. Choose roles and up to three
 dungeons; Random is offered only when the server supports it. Party leaders can
 search for missing roles or set one party destination. Group proposals require
 an explicit accept or decline. Enter and Return buttons submit travel requests;
-the server supplies the destination, permission and any refusal. Controls remain
-unavailable until this session enables the feature and a server catalog arrives.
+the server supplies the destination, permission and any refusal. The server's admission
+flag selects basic or extended finder support. Basic support still negotiates when
+the extended flag is absent or disabled. Controls remain unavailable until a server
+catalog arrives; the status distinguishes waiting for that response from a disabled
+client profile or being outside the world. Negotiation retries are bounded, and the
+window explains when re-entering the world is needed to retry.
 
 The quest log also uses the server's negotiated capacity, from 20 to 40 slots.
 The finder is an original desktop interface; it has no mobile or touch controls.
