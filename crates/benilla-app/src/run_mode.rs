@@ -25,6 +25,17 @@ pub(crate) fn scenario_active() -> bool {
     std::env::var("WOW_CAPTURE").is_ok()
 }
 
+/// Keldurn's offline launcher must never start either game IO thread, even when credentials
+/// were inherited or the login UI submits another request.
+pub(crate) fn keldurn_offline() -> bool {
+    std::env::var("KELDURN_OFFLINE").is_ok_and(|value| value == "1")
+}
+
+/// Keldurn's desktop profile keeps all eight settings sections on disk alone.
+pub(crate) fn local_settings_only() -> bool {
+    std::env::var("KELDURN_LOCAL_SETTINGS").is_ok_and(|value| value == "1")
+}
+
 /// Is the player UI opted into this capture? Forwards [`crate::capture::ui_opted_in`] for readers
 /// outside the harness; `false` in a player build, which has no capture to opt into.
 #[cfg(feature = "dev")]

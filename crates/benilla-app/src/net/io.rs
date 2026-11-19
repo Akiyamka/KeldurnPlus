@@ -263,6 +263,7 @@ pub(super) enum WriterSwap {
 
 /// Everything [`spawn_net`] hands the app.
 pub(super) struct NetHandles {
+    pub(super) offline: bool,
     pub(super) events: Receiver<SessionEvent>,
     pub(super) commands: Sender<ClientCommand>,
     pub(super) pick: ParkSender<CharRequest>,
@@ -274,6 +275,11 @@ pub(super) struct NetHandles {
 
 /// Spawns the read thread with its park and cycle loop, and the one long-lived write thread.
 pub(super) fn spawn_net(connect: bool) -> NetHandles {
+    spawn_net_with_policy(connect, crate::run_mode::keldurn_offline())
+}
+
+fn spawn_net_with_policy(connect: bool, offline: bool) -> NetHandles {
+    let connect = connect && !offline;
     // The outbound opcode trace (tag `out`), armed before any thread can send.
     if benilla_assets::trace::enabled_for("out") {
         benilla_protocol::observe_sends(wire_trace::trace_out);
@@ -347,6 +353,7 @@ pub(super) fn spawn_net(connect: bool) -> NetHandles {
     // Not connecting (capture mode): the channel ends drop here, sends become ignored `Err`s and
     // the event stream stays empty.
     NetHandles {
+        offline: !connect,
         events: events_rx,
         commands: cmd_tx,
         pick: ParkSender::park(park_tx.clone()),
@@ -355,6 +362,16 @@ pub(super) fn spawn_net(connect: bool) -> NetHandles {
         login_abandon,
         ping: ping_clock,
     }
+}
+
+/// A launcher-owned world relay overrides this dial alone; the realm and its persisted
+/// realmlist are never rewritten.
+fn world_address(realm: &str, relay: Option<&str>) -> String {
+    relay
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(realm)
+        .to_owned()
 }
 
 /// What the logon park's wait ended with.
@@ -788,7 +805,10 @@ fn world(
             realm.address,
             logon.realms.len()
         );
-        let world_addr = realm.address.clone();
+        let world_addr = world_address(
+            &realm.address,
+            std::env::var("KELDURN_WORLD_HOST").ok().as_deref(),
+        );
 
         stage(LoginStage::Handshaking);
         // For the queue dialog to name; the roster that carries it comes after the queue.
@@ -2094,6 +2114,9 @@ mod wire_trace;
 
 #[cfg(test)]
 mod cycle_tests;
+
+#[cfg(test)]
+mod compatibility_tests;
 
 #[cfg(test)]
 pub(crate) mod fake;
