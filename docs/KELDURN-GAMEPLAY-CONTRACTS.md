@@ -72,15 +72,28 @@ Its serializer is `0x144d426f0..0x144d427d6`; `0x144d42a00` sends it on opcode `
 the world-socket path calls it at `0x1406a4890`. No separate quest-log admission toggle was
 found. Channel 3 negotiation does not depend on receiving the LFG catalog.
 
-The native hello is **after `CMSG_PLAYER_LOGIN`**, not a pre-login socket capability.
+The native quest hello is **after `CMSG_PLAYER_LOGIN`** and its login prelude.
 In `0x14069f1f0` the successful path sends opcode `0x3d` at `0x1406a0233`, branches via
 `0x1406a0289` to `0x14069face`, sends active mover `0x26a` at `0x14069fb05`, and enters
-the account-data prelude via `0x14069fc6a`. Prelude completion reaches
-`0x1406a474e..0x1406a4839`, then the hello at `0x1406a4890` before the session is split.
-Our IO sends player login before publishing `SessionEvent::Connected`; its first app-side
-commands contain the feature hellos, and subsequent world events follow Connected in FIFO
-order. The app-loop delay is not evidence of a native protocol-order violation. Do not move
-hello ahead of player login based on the hello callsite alone.
+the account-data prelude via `0x14069fc6a`. The native opcode dispatcher constructs tutorial
+`0xfd` at `0x1416df50c..0x1416df56d` and account-data digests `0x209` at
+`0x1416e21f2..0x1416e2316`. The prelude recognizes these and account-data updates `0x20c`
+(`0x1406a34d1..0x1406a34e5`). Its completion guard `0x1406a4092..0x1406a40ee` requires
+both tutorial and digest observations, with all eight pending-import bytes cleared.
+It then reaches `0x1406a522b..0x1406a52bf`, `0x1406a474e..0x1406a4839`, and the single
+quest hello at `0x1406a4890`. World verification `0x236` is handled by the generic buffering
+path (`0x1416e25a5`, `0x1406a3742..0x1406a381e`); it is not an additional readiness gate.
+
+Our IO publishes `SessionEvent::Connected` before subsequent world events in FIFO order.
+Finder negotiation starts there and follows the bounded immediate/15-second schedule above.
+Quest ownership also starts there, seeding tutorial readiness from any cached tutorial bank,
+but its one hello waits for both prelude observations. A valid digest received during
+authentication or character selection is cached only as a boolean. IO consumes that flag for
+one entry and emits the payload-free `AccountDataMd5Observed` immediately after Connected;
+rejoining a session clears the cached flag. An ordinary streamed digest supplies the same
+readiness signal. Neither path replays cached settings payloads. Our local-only settings
+perform no imports or uploads, so there are no pending imports to await; readiness uses
+neither a fixed sleep nor a world-verification gate.
 
 ## Channel 3: twenty extra quest slots
 
@@ -298,6 +311,12 @@ invented server deletion; unchanged stock LFG and stock object-field decoding.
 Only the user performs live queueing, proposal acceptance, teleportation, dungeon completion,
 and accepting/completing/abandoning/relogging extra quests. Static instructions and synthetic
 fixtures do not establish those live outcomes or prove native policy where noted unknown.
+
+The user's manual comparison of frozen build `413574eb` confirmed saved sign-in without a
+browser, but its finder remained unavailable and the quest limit showed 20. The official
+client on the same staging server showed a working finder and a 40-slot limit. These are
+observed results for that build, not a claim that every session must negotiate 40. The mode,
+retry and prelude-readiness fixes described here still await a new manual comparison.
 
 ## Reproducing static evidence
 
