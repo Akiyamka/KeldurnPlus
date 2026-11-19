@@ -1616,9 +1616,9 @@ pub(super) mod tests {
         }
     }
 
-    /// Every bed in the install streams at its data chunk's length, the 79 under `Sound\Ambience`
-    /// whose stereo header stores a mono `nBlockAlign` (2) among them, the inn's `Tavern.wav` too:
-    /// symphonia 0.5 sized its frames from that field and counted them twice.
+    /// Every bed streams at the frame count independently recorded by its container. Stock WAV
+    /// beds include stereo headers with a mono `nBlockAlign`, which symphonia 0.5 counted twice;
+    /// Keldurn also stores FLAC under `.wav` paths, with total frames in STREAMINFO.
     #[test]
     fn real_beds_stream_their_data_chunks_frames() {
         use std::io::Read;
@@ -1644,13 +1644,21 @@ pub(super) mod tests {
             let mut head = vec![0u8; 4096];
             let n = source.open().unwrap().read(&mut head).unwrap();
             head.truncate(n);
-            let (frame, data_len, align) = wav_frame_and_data_len(&head).expect(path);
-            mono_align += usize::from(align < frame);
+            let expected_frames = if head.starts_with(b"RIFF") {
+                let (frame, data_len, align) = wav_frame_and_data_len(&head).expect(path);
+                mono_align += usize::from(align < frame);
+                assert_eq!(data_len % frame, 0, "{path}: complete PCM frames");
+                data_len / frame
+            } else if head.starts_with(b"fLaC") {
+                flac_total_frames(&head).expect(path)
+            } else {
+                panic!("{path}: unsupported ambience container");
+            };
 
             let file = source.open().expect("opens");
             let len = file.size();
             let streamed = stream_from_source(file, len).expect(path).num_frames();
-            assert_eq!(streamed, data_len / frame, "{path}: streamed frames");
+            assert_eq!(streamed, expected_frames, "{path}: streamed frames");
         }
         assert!(mono_align > 0, "no bed carries the mono nBlockAlign");
 
@@ -1676,6 +1684,37 @@ pub(super) mod tests {
             }
             at += 8 + len + (len & 1);
         }
+    }
+
+    /// The FLAC STREAMINFO block is always first and exactly 34 bytes. Its packed 64-bit
+    /// sample-rate/channel/bit-depth/count field ends with the 36-bit total samples per channel.
+    fn flac_total_frames(head: &[u8]) -> Option<usize> {
+        let header = head.get(..42)?;
+        if !header.starts_with(b"fLaC") || header[4] & 0x7f != 0 || header[5..8] != [0, 0, 34] {
+            return None;
+        }
+        let packed = u64::from_be_bytes(header[18..26].try_into().ok()?);
+        let frames = usize::try_from(packed & 0xf_ffff_ffff).ok()?;
+        (frames != 0).then_some(frames) // Zero means the independent count is unknown.
+    }
+
+    #[test]
+    fn a_flac_bed_frame_count_is_independent_of_other_streaminfo_fields() {
+        let mut header = vec![0u8; 42];
+        header[..8].copy_from_slice(b"fLaC\x80\0\0\x22");
+        let frames = 1_323_000u64;
+        let packed = (22_050u64 << 44) | (1 << 41) | (15 << 36) | frames;
+        header[18..26].copy_from_slice(&packed.to_be_bytes());
+        assert_eq!(flac_total_frames(&header), Some(frames as usize));
+        assert_eq!(flac_total_frames(&header[..41]), None);
+        header[7] = 33;
+        assert_eq!(flac_total_frames(&header), None);
+        header[7] = 34;
+        header[4] = 1;
+        assert_eq!(flac_total_frames(&header), None);
+        header[4] = 0;
+        header[18..26].copy_from_slice(&(packed & !0xf_ffff_ffff).to_be_bytes());
+        assert_eq!(flac_total_frames(&header), None);
     }
 
     /// Silent MPEG-1 Layer III frames, 44.1 kHz mono, one per `(bitrate index, padding)`: a
