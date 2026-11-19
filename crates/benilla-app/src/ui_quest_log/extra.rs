@@ -154,7 +154,15 @@ fn on_connected(
     }
 }
 
-fn on_end(In(_): In<SessionEvent>, world: &mut World) {
+fn on_end(In(event): In<SessionEvent>, world: &mut World) {
+    if !matches!(
+        event,
+        SessionEvent::LoggedOut
+            | SessionEvent::Disconnected { .. }
+            | SessionEvent::CharacterLoginFailed { .. }
+    ) {
+        return;
+    }
     let changed = {
         let mut extra = world.resource_mut::<ExtraQuestLog>();
         let changed =
