@@ -2,6 +2,8 @@
 //! Recognizing the magic must precede the stock LFG parser, whose permissive reader would
 //! otherwise interpret `KLDN` as a clamped player count.
 
+pub mod quests;
+
 use std::io;
 
 /// The 23-bit world-frame size includes the four-byte client opcode and seven-byte envelope.
