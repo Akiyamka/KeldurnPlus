@@ -652,4 +652,88 @@ mod tests {
         assert!(!format!("{error:#}").contains("fixture-secret-not-for-logs"));
         assert!(session.token().await == Some(token('A')));
     }
+
+    #[tokio::test]
+    async fn expired_saved_session_opens_browser_once_then_retries_admission() {
+        for invalid_status in [401, 403] {
+            let me_calls = Arc::new(AtomicUsize::new(0));
+            let count = me_calls.clone();
+            let server = fixture(move |request| match request.target.as_str() {
+                "/api/me" => {
+                    if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                        (
+                            invalid_status,
+                            vec![format!("wr_session={}", token('B').expose())],
+                            vec![],
+                        )
+                    } else {
+                        assert_eq!(request.header("Cookie"), Some(token('D').cookie().as_str()));
+                        (200, vec![], b"{}".to_vec())
+                    }
+                }
+                "/api/native/token" => (
+                    200,
+                    vec![],
+                    serde_json::to_vec(&serde_json::json!({
+                        "token_type": "KeldurnSession", "session_token": token('D').expose()
+                    }))
+                    .unwrap(),
+                ),
+                "/api/play" => (200, vec![], admission_body()),
+                _ => panic!("unexpected fixture request"),
+            })
+            .await;
+            let store = Arc::new(MemoryStore {
+                token: Mutex::new(Some(token('A'))),
+                ..Default::default()
+            });
+            let session = Session::load(store.clone()).await;
+            let browser = CallbackBrowser {
+                http: server.client.clone(),
+                origin: server.origin.clone(),
+                calls: Arc::new(AtomicUsize::new(0)),
+                authorize: Arc::new(Mutex::new(None)),
+            };
+            AuthClient::fixture(session, server.origin.clone(), server.client.clone())
+                .admission(&browser)
+                .await
+                .unwrap();
+            assert_eq!(browser.calls.load(Ordering::SeqCst), 1);
+            assert_eq!(me_calls.load(Ordering::SeqCst), 2);
+            assert!(store.token.lock().unwrap().as_ref() == Some(&token('D')));
+        }
+    }
+
+    #[tokio::test]
+    async fn rejected_fresh_login_does_not_reopen_browser_in_a_loop() {
+        let server = fixture(|request| match request.target.as_str() {
+            "/api/native/token" => (
+                200,
+                vec![],
+                serde_json::to_vec(&serde_json::json!({
+                    "token_type": "KeldurnSession", "session_token": token('D').expose()
+                }))
+                .unwrap(),
+            ),
+            "/api/me" => (401, vec![], vec![]),
+            _ => panic!("unexpected fixture request"),
+        })
+        .await;
+        let store = Arc::new(MemoryStore::default());
+        let session = Session::load(store.clone()).await;
+        let browser = CallbackBrowser {
+            http: server.client.clone(),
+            origin: server.origin.clone(),
+            calls: Arc::new(AtomicUsize::new(0)),
+            authorize: Arc::new(Mutex::new(None)),
+        };
+        let error = AuthClient::fixture(session, server.origin.clone(), server.client.clone())
+            .admission(&browser)
+            .await
+            .err()
+            .unwrap();
+        assert!(error.is::<InvalidSession>());
+        assert_eq!(browser.calls.load(Ordering::SeqCst), 1);
+        assert!(store.token.lock().unwrap().is_none());
+    }
 }

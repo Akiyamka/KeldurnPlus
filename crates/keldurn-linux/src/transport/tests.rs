@@ -3,6 +3,51 @@ use crate::session::tests::{token, MemoryStore};
 use crate::test_support::Tls;
 use std::sync::Mutex;
 
+/// This implementation uses tungstenite's required callback error type directly.
+type ObservedHandshakes = Arc<Mutex<Vec<(String, String)>>>;
+struct TestHandshake {
+    observed: Option<ObservedHandshakes>,
+    rotate: bool,
+    forbidden: bool,
+}
+impl tokio_tungstenite::tungstenite::handshake::server::Callback for TestHandshake {
+    fn on_request(
+        self,
+        request: &tokio_tungstenite::tungstenite::handshake::server::Request,
+        mut response: tokio_tungstenite::tungstenite::handshake::server::Response,
+    ) -> Result<
+        tokio_tungstenite::tungstenite::handshake::server::Response,
+        tokio_tungstenite::tungstenite::handshake::server::ErrorResponse,
+    > {
+        if self.forbidden {
+            let mut rejection =
+                tokio_tungstenite::tungstenite::handshake::server::ErrorResponse::new(Some(
+                    "fixture denial".into(),
+                ));
+            *rejection.status_mut() = reqwest::StatusCode::FORBIDDEN;
+            return Err(rejection);
+        }
+        if let Some(observed) = self.observed {
+            assert_eq!(request.headers()["Origin"], ACCOUNT_ORIGIN);
+            assert_eq!(request.headers()["User-Agent"], "Keldurn-Native/0.1");
+            assert_eq!(request.headers()["X-Requested-With"], "keldurn");
+            observed.lock().unwrap().push((
+                request.uri().path().to_owned(),
+                request.headers()["Cookie"].to_str().unwrap().to_owned(),
+            ));
+        }
+        if self.rotate {
+            response.headers_mut().insert(
+                "Set-Cookie",
+                format!("wr_session={}; Path=/", token('B').expose())
+                    .parse()
+                    .unwrap(),
+            );
+        }
+        Ok(response)
+    }
+}
+
 fn configuration(session: Session, base: &str, tls: &Tls) -> TransportConfig {
     TransportConfig {
         login_url: format!("wss://{base}/ws/3724"),
@@ -29,15 +74,16 @@ async fn opaque_binary_transport_and_handshake_rotation() {
         for index in 0..2 {
             let (stream, _) = listener.accept().await.unwrap();
             let stream = acceptor.accept(stream).await.unwrap();
-            let observed = observed.clone();
-            let mut ws=tokio_tungstenite::accept_hdr_async(stream,move |request:&tokio_tungstenite::tungstenite::handshake::server::Request,mut response:tokio_tungstenite::tungstenite::handshake::server::Response| {
-                assert_eq!(request.headers()["Origin"],ACCOUNT_ORIGIN);
-                assert_eq!(request.headers()["User-Agent"],"Keldurn-Native/0.1");
-                assert_eq!(request.headers()["X-Requested-With"],"keldurn");
-                observed.lock().unwrap().push((request.uri().path().to_owned(),request.headers()["Cookie"].to_str().unwrap().to_owned()));
-                if index==0 {response.headers_mut().insert("Set-Cookie",format!("wr_session={}; Path=/",token('B').expose()).parse().unwrap());}
-                Ok(response)
-            }).await.unwrap();
+            let mut ws = tokio_tungstenite::accept_hdr_async(
+                stream,
+                TestHandshake {
+                    observed: Some(observed.clone()),
+                    rotate: index == 0,
+                    forbidden: false,
+                },
+            )
+            .await
+            .unwrap();
             while let Some(message) = ws.next().await {
                 match message.unwrap() {
                     Message::Binary(bytes) => {
@@ -94,9 +140,11 @@ async fn opaque_binary_transport_and_handshake_rotation() {
         .unwrap()
         .unwrap();
     drop(bridges);
-    let seen = seen.lock().unwrap();
-    assert_eq!(seen[0], ("/ws/3724".into(), token('A').cookie()));
-    assert_eq!(seen[1], ("/ws/8085".into(), token('B').cookie()));
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0], ("/ws/3724".into(), token('A').cookie()));
+        assert_eq!(seen[1], ("/ws/8085".into(), token('B').cookie()));
+    }
     assert!(session.token().await == Some(token('B')));
 }
 
@@ -256,14 +304,10 @@ async fn cancellation_aborts_forbidden_handshake_waiting_for_http_validation() {
         let stream = acceptor.accept(stream).await.unwrap();
         let result = tokio_tungstenite::accept_hdr_async(
             stream,
-            |_: &tokio_tungstenite::tungstenite::handshake::server::Request,
-             _: tokio_tungstenite::tungstenite::handshake::server::Response| {
-                let mut response =
-                    tokio_tungstenite::tungstenite::handshake::server::ErrorResponse::new(Some(
-                        "fixture denial".into(),
-                    ));
-                *response.status_mut() = reqwest::StatusCode::FORBIDDEN;
-                Err(response)
+            TestHandshake {
+                observed: None,
+                rotate: false,
+                forbidden: true,
             },
         )
         .await;
@@ -329,9 +373,16 @@ async fn cancellation_aborts_rotation_store_and_waiting_session_lock() {
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let stream = acceptor.accept(stream).await.unwrap();
-        let mut ws=tokio_tungstenite::accept_hdr_async(stream,|_:&tokio_tungstenite::tungstenite::handshake::server::Request,mut response:tokio_tungstenite::tungstenite::handshake::server::Response|{
-            response.headers_mut().insert("Set-Cookie",format!("wr_session={}",token('B').expose()).parse().unwrap());Ok(response)
-        }).await.unwrap();
+        let mut ws = tokio_tungstenite::accept_hdr_async(
+            stream,
+            TestHandshake {
+                observed: None,
+                rotate: true,
+                forbidden: false,
+            },
+        )
+        .await
+        .unwrap();
         let _ = ws.next().await;
     });
     let store = Arc::new(BlockingStore {
@@ -416,4 +467,113 @@ async fn simultaneous_large_writes_make_progress_in_both_directions() {
     let result = tokio::time::timeout(Duration::from_secs(5), exchange).await;
     drop(bridges);
     assert!(result.is_ok(), "bidirectional large-write deadlock");
+}
+
+#[tokio::test]
+async fn fragmented_binary_with_interleaved_ping_is_reassembled_without_control_bytes() {
+    use tokio_tungstenite::tungstenite::protocol::frame::{
+        coding::{Data, OpCode},
+        Frame,
+    };
+    let tls = Tls::new();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let base = format!("localhost:{}", listener.local_addr().unwrap().port());
+    let acceptor = tls.acceptor.clone();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(acceptor.accept(stream).await.unwrap())
+            .await
+            .unwrap();
+        ws.send(Message::Frame(Frame::message(
+            vec![0, 255],
+            OpCode::Data(Data::Binary),
+            false,
+        )))
+        .await
+        .unwrap();
+        ws.send(Message::Ping(vec![9].into())).await.unwrap();
+        assert!(
+            matches!(tokio::time::timeout(Duration::from_secs(2),ws.next()).await.unwrap().unwrap().unwrap(),Message::Pong(bytes) if bytes.as_ref()==[9])
+        );
+        ws.send(Message::Frame(Frame::message(
+            vec![128, 1],
+            OpCode::Data(Data::Continue),
+            true,
+        )))
+        .await
+        .unwrap();
+        ws.close(None).await.unwrap();
+    });
+    let session = Session::load(Arc::new(MemoryStore::default())).await;
+    session.replace(Some(token('A'))).await;
+    let bound = BoundBridges::bind().unwrap();
+    let address = bound.login_addr;
+    let bridges = bound
+        .start(session.clone(), configuration(session, &base, &tls))
+        .unwrap();
+    let mut tcp = TcpStream::connect(address).await.unwrap();
+    let mut bytes = Vec::new();
+    tokio::time::timeout(Duration::from_secs(4), tcp.read_to_end(&mut bytes))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(bytes, vec![0, 255, 128, 1]);
+    server.await.unwrap();
+    drop(bridges);
+}
+
+#[tokio::test]
+async fn failed_upgrades_apply_endpoint_specific_invalidation_and_rotation() {
+    use crate::test_support::{read_request, reply};
+    for status in [401, 403, 503] {
+        let tls = Tls::new();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let base = format!("localhost:{}", listener.local_addr().unwrap().port());
+        let acceptor = tls.acceptor.clone();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = acceptor.accept(stream).await.unwrap();
+            let request = read_request(&mut stream).await;
+            assert_eq!(request.target, "/ws/3724");
+            reply(
+                &mut stream,
+                status,
+                &[format!("wr_session={}", token('B').expose())],
+                b"fixture",
+            )
+            .await;
+            if status == 403 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = acceptor.accept(stream).await.unwrap();
+                let request = read_request(&mut stream).await;
+                assert_eq!(request.target, "/api/me");
+                assert_eq!(request.header("Cookie"), Some(token('B').cookie().as_str()));
+                reply(&mut stream, 200, &[], b"{}").await;
+            }
+        });
+        let store = Arc::new(MemoryStore {
+            token: Mutex::new(Some(token('A'))),
+            ..Default::default()
+        });
+        let session = Session::load(store.clone()).await;
+        let bound = BoundBridges::bind().unwrap();
+        let address = bound.login_addr;
+        let bridges = bound
+            .start(session.clone(), configuration(session.clone(), &base, &tls))
+            .unwrap();
+        let mut tcp = TcpStream::connect(address).await.unwrap();
+        let mut bytes = Vec::new();
+        tokio::time::timeout(Duration::from_secs(4), tcp.read_to_end(&mut bytes))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(bytes.is_empty());
+        server.await.unwrap();
+        if status == 401 {
+            assert!(session.token().await.is_none());
+        } else {
+            assert!(session.token().await == Some(token('B')));
+        }
+        drop(bridges);
+    }
 }
