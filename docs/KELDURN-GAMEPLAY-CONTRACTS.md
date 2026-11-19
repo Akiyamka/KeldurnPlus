@@ -113,8 +113,26 @@ admission parser requires `quest_history`; the strings name a two-field
 character-key matching are **not reconstructed here**. Preserve admission metadata; do not
 pretend kind 103 or GUID-filter packets deliver this history. Questie, auto-watch planning,
 mobile trackers and completed-history QoL can remain outside the extra-slot implementation.
-The exact outbound abandon behavior for extended indexes also needs verification; keep the
-existing stock slot-index command and do not synthesize an undocumented KLDN removal kind.
+Abandon uses the **stock opcode and physical u8 slot**, including slots 20..39. The native
+chain is established end to end:
+
+- `AbandonQuest` registration at `0x1417b75d1` uses descriptor `0x14521c180`, whose callable
+  is `0x141851d70`. It checks the marked quest ID against active IDs and enqueues that ID
+  in the model's `+0x19d0/+0x19d8/+0x19e0` vector (`0x141851e30..0x141851ed1`).
+- App consumer `0x140809290` drains exactly that vector (`0x1408093ec..0x140809425`), scans
+  physical slots **0..39** (`0x1408097a0..0x1408097c6`, loop bound `0x28`), and matches the
+  queued quest ID. A match queues command variant `0x66` with its slot byte
+  (`0x140809964..0x140809987`). It never clears the quest locally.
+- Command dispatcher `0x140695340` reads the variant byte. Jump table `0x1458433e8`, index
+  `0x66`, resolves to `0x140695e19`; that branch loads byte `[command+1]`, then tail-jumps
+  at `0x140695e36` to writer `0x1417187e0`.
+- The writer emits **one byte** on `CMSG_QUESTLOG_REMOVE_QUEST`, opcode `0x194`
+  (`0x14171880a..0x141718820`), without a twenty-slot clamp.
+
+Keep the stock wire command; do not synthesize a KLDN removal kind. Confirmation must check
+that the marked quest still occupies that visible live slot: a stale cached row during a
+pending template rebuild, capacity shrink or replacement must not remove another quest.
+The server's eventual row update is the authoritative removal.
 
 ## Channel 1: client intents
 
@@ -258,6 +276,9 @@ Other commands are `range START END`, `bytes VA COUNT`, and `refs STRING...`. Ra
 starts at an unwind-table function boundary to avoid treating instruction tails as code.
 Useful reproductions: `disasm 0x141703b90 0x141706fb0 0x1417070b0 0x1418a5f70`,
 `range 0x1406a4830 0x1406a4896`, and `disasm 0x144272060 0x1442877d0`.
+For abandon, use `disasm 0x141851d70 0x140809290 0x140695340 0x1417187e0` and
+`bytes 0x145843580 4`: this is table base `0x1458433e8 + 0x66 * 4`; sign-extend the
+little-endian entry and add it to that base to obtain `0x140695e19`.
 Extracted desktop references remain read-only under
 `/home/player/Downloads/Keldurn/research/keldurn-vs-benilla/embedded-ui`; later-port references
 remain under `/home/player/Downloads/Keldurn/castbar/research/web-addons`. Do not run the old
