@@ -485,6 +485,9 @@ pub enum SessionEvent {
     /// The server's digest of each account-data section (`SMSG_ACCOUNT_DATA_MD5`), in section
     /// order.
     AccountDataMd5([crate::messages::AccountDataDigest; crate::messages::ACCOUNT_DATA_SECTIONS]),
+    /// A valid account-data digest packet was observed before this character's Connected event.
+    /// IO emits this payload-free readiness marker afterward; it never replays saved settings.
+    AccountDataMd5Observed,
     /// One account-data section's file from the server (`SMSG_UPDATE_ACCOUNT_DATA`).
     UpdateAccountData(crate::messages::UpdateAccountData),
     /// The tutorial bank bytes (`SMSG_TUTORIAL_FLAGS`); the client copies both its banks from them.
