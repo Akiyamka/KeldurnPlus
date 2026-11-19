@@ -633,9 +633,9 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
         ServerPacket::FriendStatus(status) => vec![SessionEvent::FriendStatus(status)],
         ServerPacket::WhoResults(results) => vec![SessionEvent::WhoResults(results)],
         ServerPacket::LookingForGroup(results) => vec![SessionEvent::LfgResults(results)],
-        // The base desktop client recognizes the envelope but does not yet implement its
-        // optional gameplay channels. This is a handled packet, not a dropped/failed parse.
-        ServerPacket::KeldurnExtension(..) => Vec::new(),
+        ServerPacket::KeldurnExtension(extension) => {
+            vec![SessionEvent::KeldurnExtension(extension)]
+        }
         ServerPacket::GuildQueryResponse(response) => {
             vec![SessionEvent::GuildQueryResponse(response)]
         }

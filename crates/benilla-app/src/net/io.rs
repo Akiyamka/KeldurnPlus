@@ -2034,6 +2034,11 @@ pub(super) fn writer_loop(
                     ClientCommand::LfgQuery { criterion, class } => {
                         w.looking_for_group_query(criterion, class)
                     }
+                    ClientCommand::KeldurnExtension {
+                        channel,
+                        kind,
+                        payload,
+                    } => w.keldurn_extension(channel, kind, &payload),
                     ClientCommand::DelFriend { guid } => w.del_friend(guid),
                     ClientCommand::AddIgnore { name } => w.add_ignore(&name),
                     ClientCommand::DelIgnore { guid } => w.del_ignore(guid),

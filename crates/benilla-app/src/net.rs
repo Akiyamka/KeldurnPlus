@@ -2135,6 +2135,12 @@ pub(crate) enum ClientCommand {
         criterion: u32,
         class: u32,
     },
+    /// A channel-specific intent carried by Keldurn inside `MSG_LOOKING_FOR_GROUP`.
+    KeldurnExtension {
+        channel: u8,
+        kind: u8,
+        payload: Vec<u8>,
+    },
     /// `CMSG_DEL_FRIEND`.
     DelFriend {
         guid: u64,

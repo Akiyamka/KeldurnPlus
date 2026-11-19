@@ -26,7 +26,7 @@ mod group;
 mod guild;
 mod instance;
 mod items;
-mod keldurn;
+pub mod keldurn;
 mod loot;
 mod mail;
 mod meeting_stone;
@@ -163,7 +163,7 @@ pub use items::{
     ITEM_DYNFLAG_UNLOCKED, ITEM_DYNFLAG_WRAPPED, ITEM_FLAG_LOOTABLE, ITEM_FLAG_PLAYERCAST,
     ITEM_FLAG_WRAPPER, SLOT_BAG_FIRST, SLOT_PACK_FIRST,
 };
-pub use keldurn::{KeldurnEnvelope, KeldurnExtension};
+pub use keldurn::{keldurn_extension, KeldurnEnvelope, KeldurnExtension};
 pub use loot::{
     autostore_loot_item, loot, loot_error, loot_master_give, loot_money, loot_release, loot_roll,
     loot_type, roll_vote, slot_type, ItemPushResult, LootAllPassed, LootItem, LootResponseBody,
