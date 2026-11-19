@@ -131,6 +131,13 @@ not import the Windows file or reproduce DPAPI. A normal game shutdown keeps
 the account session. Explicit logout calls the endpoint and clears local
 state; closing a bridge must not implicitly log the account out.
 
+**Host-write permission:** the user's later rule requires separate explicit
+approval before changing anything outside `/path/to/workspace`. Secret
+Service/GNOME Keyring writes (create, replace or delete a session record) fall
+under that rule even though persistence appeared in the earlier approved
+plan. Research and local fixture checks do not authorize those writes; obtain
+approval before any real-keyring write test or use.
+
 Server lifetime, whether every response rotates the token, reuse/concurrency
 policy and recovery after a failed persistence write remain unobserved.
 
@@ -195,17 +202,24 @@ headers plus:
 | Header | Value | Evidence VA |
 | --- | --- | --- |
 | `Cookie` | Current `wr_session=<token>` | `0x14423615e`–`0x144236244` |
-| `Origin` | Native account-origin string (see serialization limit below) | `0x1442362c8`–`0x1442363d0` |
+| `Origin` | `https://play.keldurn.com` (no trailing slash or explicit default port) | `0x1442362c8`–`0x1442363d0`; construction below |
 | `User-Agent` | `Keldurn-Native/0.1` | `0x144236454`–`0x1442364ae` |
 | `X-Requested-With` | `keldurn` | Value `0x144236532`, insertion `0x14423659d`; header name in `0x14423a910` at `0x14423a93c` |
 
 Standard header IDs are independently decoded against the matching
 [`http` 1.5.0 header source](https://github.com/hyperium/http/blob/v1.5.0/src/header/name.rs):
 Cookie 30, Origin 48, User-Agent 70, Set-Cookie 65.
-The account base URL is the literal `https://play.keldurn.com/` (length 25,
-`0x14002825b`–`0x140028272`). The handshake copies an account-origin string;
-whether that particular stored string retains the trailing slash remains to
-be traced. Header presence is proven; its byte-exact serialization is not.
+Origin serialization is now traced separately from the base URL, which does
+have a trailing slash (`0x14002825b`–`0x140028272`). `0x1442988e1` constructs
+the URL origin (`url` 2.5.8); `0x144298928` compares its port against the scheme
+default (`https` → 443 at `0x1449756d2`–`0x14497572e`). The default-port branch
+uses the encoded `{}://{}` format at `0x1457dc49a`, bytes
+`c0 03 3a 2f 2f c0 00`, with scheme and host formatters `0x144658e50` and
+`0x144975750`. The alternative format `{}://{}:{}` is at `0x1457dc490`.
+The resulting string is copied into the worker at `0x14429950b`–`0x144299522`
+and consumed by the header-value constructor without URL reserialization at
+`0x1442362df`–`0x1442362ee`. This resolves the trailing-slash uncertainty:
+the official account origin header is exactly `https://play.keldurn.com`.
 Both handshake success and error response paths pass through the same session
 cookie processor (`0x144236779`, `0x144236896`); preserve response cookie
 updates even when opening a socket fails. Existing open sockets and subsequent
@@ -214,12 +228,21 @@ handshakes must use a shared current session state.
 The bridge carries opaque TCP bytes and has a 16 KiB staging buffer
 (`0x140012eeb`, `0x140013217`); this buffer is not a WoW packet boundary.
 The binary contains `tokio-tungstenite-0.29.0` and standard WS sink/close paths.
-Exact native Binary/Text dispatch, ping/pong, close-handshake behavior and
-reconnect policy have **not** been reconstructed sufficiently to claim wire
-equivalence. A future implementation should test ordered binary byte transport,
-arbitrary segmentation and control frames against a local WS fixture before
-any user-operated live game check. Do not add JSON/base64 envelopes without
-evidence, or treat WS frames as complete WoW packets.
+The generic native sink `0x14424c180` dispatches through a six-entry table at
+`0x14586c0fc`; tag 1 goes to `0x14424c8c8` and loads the binary frame-header
+constant `01 00 00 00 00 02 00 00` at `0x144ee96e0`. Tag 0 instead loads
+`01 00 00 00 00 01 00 00`; this supports the Text/Binary distinction in the
+matching tungstenite message representation. Do not infer Rust enum layout
+solely from a different crate version or assume this generic branch proves
+which application branch supplies every message.
+
+The worker entry `0x144285ba0` calls `0x144234cc0`; its normal forwarding
+future is `0x144243fc0` (sink call `0x144246ee2`), and the close path also
+uses `0x14423e3b0`. The complete application Binary/Text/control dispatch,
+close-handshake behavior and reconnect policy remain insufficiently
+reconstructed to claim wire equivalence. The proposed local runtime checks
+are specified in [KELDURN-TRANSPORT-CHECK.md](KELDURN-TRANSPORT-CHECK.md).
+They do not require credentials or real-keyring writes, and are not yet run.
 
 ## Reproducing the static evidence
 
