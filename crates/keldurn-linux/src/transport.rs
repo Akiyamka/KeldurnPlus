@@ -254,28 +254,48 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     let (mut read, mut write) = tcp.split();
-    let mut bytes = [0u8; 16 * 1024];
-    loop {
-        tokio::select! {
-            n = read.read(&mut bytes) => {
-                let n = n.context("reading local game stream")?;
-                if n == 0 { return Ok(()); }
-                ws.send(Message::Binary(bytes[..n].to_vec().into())).await.map_err(|_| anyhow::anyhow!("relay write failed"))?;
-            }
-            message = ws.next() => match message {
-                Some(Ok(Message::Binary(bytes))) => write.write_all(&bytes).await.context("writing local game stream")?,
-                Some(Ok(Message::Ping(_))) => {
-                    // Tungstenite queued the matching pong; flush it exactly once.
-                    ws.flush().await.map_err(|_| anyhow::anyhow!("relay control reply failed"))?;
+    let (mut sink, mut source) = ws.split();
+    let (flush_send, mut flush_receive) = tokio::sync::mpsc::channel::<()>(1);
+    let upstream = async {
+        let mut bytes = [0u8; 16 * 1024];
+        loop {
+            tokio::select! {
+                biased;
+                Some(()) = flush_receive.recv() => {
+                    sink.flush().await.map_err(|_| anyhow::anyhow!("relay control reply failed"))?;
                 }
-                Some(Ok(Message::Pong(_))) => {},
-                Some(Ok(Message::Close(_))) | None => return Ok(()),
-                Some(Ok(Message::Text(_))) => bail!("unexpected text in binary game relay"),
-                Some(Ok(Message::Frame(_))) => bail!("unexpected raw websocket frame"),
-                Some(Err(_)) => bail!("relay closed unexpectedly"),
+                n = read.read(&mut bytes) => {
+                    let n = n.context("reading local game stream")?;
+                    if n == 0 { return Ok(()); }
+                    sink.send(Message::Binary(bytes[..n].to_vec().into())).await.map_err(|_| anyhow::anyhow!("relay write failed"))?;
+                }
             }
         }
-    }
+    };
+    let downstream = async {
+        while let Some(message) = source.next().await {
+            match message {
+                Ok(Message::Binary(bytes)) => write
+                    .write_all(&bytes)
+                    .await
+                    .context("writing local game stream")?,
+                Ok(Message::Ping(_)) => {
+                    // Tungstenite owns the automatic Pong. Coalesce only flush
+                    // notifications, never synthesize a second application Pong.
+                    let _ = flush_send.try_send(());
+                }
+                Ok(Message::Pong(_)) => {}
+                Ok(Message::Close(_)) => return Ok(()),
+                Ok(Message::Text(_)) => bail!("unexpected text in binary game relay"),
+                Ok(Message::Frame(_)) => bail!("unexpected raw websocket frame"),
+                Err(_) => bail!("relay closed unexpectedly"),
+            }
+        }
+        Ok(())
+    };
+    // A blocked write in either direction must not stop reads in the opposite
+    // direction. EOF/error finishes the whole connection; no bytes are replayed.
+    tokio::select! { result = upstream => result, result = downstream => result }
 }
 
 #[cfg(test)]

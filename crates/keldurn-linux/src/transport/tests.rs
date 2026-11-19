@@ -361,3 +361,59 @@ async fn cancellation_aborts_rotation_store_and_waiting_session_lock() {
     server.abort();
 }
 
+#[tokio::test]
+async fn simultaneous_large_writes_make_progress_in_both_directions() {
+    let tls = Tls::new();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let base = format!("localhost:{}", listener.local_addr().unwrap().port());
+    let acceptor = tls.acceptor.clone();
+    let upload = Arc::new(
+        (0..8 * 1024 * 1024)
+            .map(|i| (i % 251) as u8)
+            .collect::<Vec<_>>(),
+    );
+    let download = Arc::new(
+        (0..8 * 1024 * 1024)
+            .map(|i| (255 - i % 253) as u8)
+            .collect::<Vec<_>>(),
+    );
+    let expected = upload.clone();
+    let sent = download.clone();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(acceptor.accept(stream).await.unwrap())
+            .await
+            .unwrap();
+        // Deliberately finish a large send before reading the other direction.
+        ws.send(Message::Binary(sent.as_ref().clone().into()))
+            .await
+            .unwrap();
+        let mut received = Vec::new();
+        while received.len() < expected.len() {
+            match ws.next().await.unwrap().unwrap() {
+                Message::Binary(bytes) => received.extend_from_slice(&bytes),
+                _ => panic!("unexpected frame"),
+            }
+        }
+        assert_eq!(received.as_slice(), expected.as_slice());
+        ws.close(None).await.unwrap();
+    });
+    let session = Session::load(Arc::new(MemoryStore::default())).await;
+    session.replace(Some(token('A'))).await;
+    let bound = BoundBridges::bind().unwrap();
+    let address = bound.login_addr;
+    let bridges = bound
+        .start(session.clone(), configuration(session, &base, &tls))
+        .unwrap();
+    let mut tcp = TcpStream::connect(address).await.unwrap();
+    let exchange = async {
+        tcp.write_all(&upload).await.unwrap();
+        let mut received = vec![0; download.len()];
+        tcp.read_exact(&mut received).await.unwrap();
+        assert_eq!(received.as_slice(), download.as_slice());
+        server.await.unwrap();
+    };
+    let result = tokio::time::timeout(Duration::from_secs(5), exchange).await;
+    drop(bridges);
+    assert!(result.is_ok(), "bidirectional large-write deadlock");
+}
