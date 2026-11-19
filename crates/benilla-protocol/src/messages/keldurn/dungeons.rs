@@ -153,7 +153,7 @@ pub fn decode(kind: u8, payload: &[u8]) -> Option<DungeonMessage> {
             if count > 64 {
                 return None;
             }
-            let mut rows = Vec::with_capacity(count);
+            let mut rows = Vec::with_capacity(crate::wire::capacity_hint(count, 64));
             for _ in 0..count {
                 let row = Dungeon {
                     id: r.u16()?,
@@ -178,7 +178,7 @@ pub fn decode(kind: u8, payload: &[u8]) -> Option<DungeonMessage> {
             if state > 5 || count > 64 {
                 return None;
             }
-            let mut dungeons = Vec::with_capacity(count);
+            let mut dungeons = Vec::with_capacity(crate::wire::capacity_hint(count, 64));
             for _ in 0..count {
                 dungeons.push(r.u16()?);
             }
@@ -231,7 +231,7 @@ pub fn decode(kind: u8, payload: &[u8]) -> Option<DungeonMessage> {
             if count > 64 {
                 return None;
             }
-            let mut counts = Vec::with_capacity(count);
+            let mut counts = Vec::with_capacity(crate::wire::capacity_hint(count, 64));
             for _ in 0..count {
                 counts.push(DungeonCounts {
                     dungeon: r.u16()?,
@@ -299,7 +299,7 @@ pub fn decode(kind: u8, payload: &[u8]) -> Option<DungeonMessage> {
             if count > 5 {
                 return None;
             }
-            let mut members = Vec::with_capacity(count);
+            let mut members = Vec::with_capacity(crate::wire::capacity_hint(count, 5));
             for _ in 0..count {
                 members.push(CompletionMember {
                     guid: r.u64()?,
@@ -351,10 +351,11 @@ impl<'a> Reader<'a> {
         }
     }
     fn name(&mut self) -> Option<String> {
-        let end = self.0.iter().position(|b| *b == 0)?;
+        // Native `0x1417070e8..0x1417070fa` bounds the byte index before UTF-8 decoding.
+        let end = self.0.iter().take(49).position(|b| *b == 0)?;
         let bytes = self.take(end + 1)?;
         let name = std::str::from_utf8(&bytes[..end]).ok()?;
-        (name.chars().count() <= 48).then(|| name.to_owned())
+        Some(name.to_owned())
     }
 }
 
@@ -636,6 +637,28 @@ mod tests {
             (7, 101, 900, 3, 2, 12345, 8)
         );
         assert_eq!(c.members[0].name, "Эльф");
+        for (name, expected) in [
+            ("€".repeat(16), true),
+            ("€".repeat(17), false),
+            ("я".repeat(24), true),
+            ("я".repeat(25), false),
+        ] {
+            let mut unicode = b[..31].to_vec();
+            unicode.extend(name.as_bytes());
+            unicode.extend([0, 2, 0]);
+            assert_eq!(
+                decode(109, &unicode).is_some(),
+                expected,
+                "{} UTF-8 bytes",
+                name.len()
+            );
+        }
+        let mut invalid = b[..31].to_vec();
+        invalid.extend([0xff, 0, 2, 0]);
+        assert!(decode(109, &invalid).is_none());
+        let mut unterminated = b[..31].to_vec();
+        unterminated.extend(b"fixture");
+        assert!(decode(109, &unterminated).is_none());
         for end in 0..b.len() {
             assert!(decode(109, &b[..end]).is_none());
         }
