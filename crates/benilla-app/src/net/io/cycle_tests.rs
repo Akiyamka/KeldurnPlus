@@ -852,6 +852,70 @@ fn a_packet_left_in_flight_by_the_world_does_not_cost_the_link() {
     assert_eq!(world.open(), 1, "the world link is kept");
 }
 
+/// A pre-entry digest contributes only readiness, after Connected. Reusing the socket for the
+/// following character must not replay its settings or retain the previous observation.
+#[test]
+fn cached_account_readiness_follows_connected_without_replaying_settings() {
+    let (realmd, world) = fake::servers(|world| vec![FakeRealm::new(REALM, world)]);
+    let cycles = fake::spawn_cycles();
+    let epoch = enter_world(&cycles, &realmd);
+    world.trail_logouts_with(vec![
+        (opcode::SMSG_ACCOUNT_DATA_MD5, vec![7; 128]),
+        (opcode::SMSG_TUTORIAL_FLAGS, vec![3; 32]),
+    ]);
+    cycles
+        .commands
+        .send(crate::net::ClientCommand::Logout)
+        .unwrap();
+    expect_back(&cycles.events, |ev| matches!(ev, SessionEvent::LoggedOut));
+    assert_eq!(ask_roster(&cycles), epoch);
+    cycles.pick.send(CharRequest::Enter(GUID)).unwrap();
+    match next_event(&cycles.events) {
+        SessionEvent::Connected { tutorial_flags, .. } => {
+            assert_eq!(tutorial_flags, Some(vec![3; 32]));
+        }
+        other => panic!("Connected must precede the marker, got {other:?}"),
+    }
+    assert!(matches!(
+        next_event(&cycles.events),
+        SessionEvent::AccountDataMd5Observed
+    ));
+    assert!(
+        cycles
+            .events
+            .recv_timeout(std::time::Duration::from_millis(100))
+            .is_err(),
+        "no cached digest payload or tutorial packet is replayed"
+    );
+    assert!(world.bodies(opcode::CMSG_REQUEST_ACCOUNT_DATA).is_empty());
+    assert!(world.bodies(opcode::CMSG_UPDATE_ACCOUNT_DATA).is_empty());
+
+    world.trail_logouts_with(Vec::new());
+    cycles
+        .commands
+        .send(crate::net::ClientCommand::Logout)
+        .unwrap();
+    expect_back(&cycles.events, |ev| matches!(ev, SessionEvent::LoggedOut));
+    assert_eq!(ask_roster(&cycles), epoch);
+    cycles.pick.send(CharRequest::Enter(GUID)).unwrap();
+    match next_event(&cycles.events) {
+        SessionEvent::Connected { tutorial_flags, .. } => assert!(tutorial_flags.is_none()),
+        other => panic!("expected the next character's Connected, got {other:?}"),
+    }
+    assert!(
+        cycles
+            .events
+            .recv_timeout(std::time::Duration::from_millis(100))
+            .is_err(),
+        "a previous character's observation does not recur"
+    );
+    assert_eq!(
+        world.authentications(),
+        1,
+        "both entries reused the same authenticated socket"
+    );
+}
+
 /// The write thread holds a lost link's dead writer until the next entry installs a new one, and
 /// a command can be ready in the same wake-up as that install. Every pending swap is applied
 /// before a command is judged, so the command goes out on the new link. The write thread is held

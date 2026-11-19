@@ -43,26 +43,57 @@ The field-key comparison is `0x144287f1e..0x144287f35`; its value is deserialize
 `0x144288476 -> 0x144272060`, whose string parser requires a quote at `0x1442720d5`.
 Missing field handling `0x144288ad5..0x144288aeb` supplies an empty string. Final admission
 conversion checks string length 1 and byte `0x31` at `0x14428996a..0x14428997f` and stores
-the boolean at admission `+0x61` (`0x1442899da`). Treat other values as disabled in our
+the boolean at admission `+0x61` (`0x1442899da`). This selects extended dungeon support;
+it does **not** disable the legacy finder. Treat other values as the legacy mode in our
 retained metadata consumer; do not make a fixture's fabricated boolean a contract.
 
 Channel 1 hello is kind 1, payload `02` for extended dungeon support
-(`0x14170f480`). Legacy payload `01` also exists (`0x14170fa60`). The extended hello is
-separately gated by that admission string. Channel 3 hello is kind 1, payload the ten ASCII
+(`0x14170f480`), or legacy payload `01` (`0x14170fa60`). Both branches share the native
+producer `0x140ae00fc..0x140ae0123`: it doubles the extended boolean and adds `0x93`,
+then enqueues the command. Dispatcher table `0x1458433e8` maps tag `0x93` to
+`0x140696df5 -> 0x14170fa60`, and `0x95` to `0x14069639c -> 0x14170f480`.
+The boolean's lazy getter is `0x140ae3460`; it stores the one-byte flag at `0x14637527c`.
+In our fork the explicit Keldurn launcher profile enables negotiation, offline disables it,
+and admission selects which of these two hellos to send.
+
+Native negotiation resets its attempt byte to zero and last-send time to negative infinity
+at `0x140adffc2..0x140adffd4`, so the first attempt is immediate. While the server catalog
+is unavailable, `0x140ae00be..0x140ae0144` permits at most three total attempts with at least
+15 seconds between attempts (`f64` constant `0x144ed2208`). It increments the counter after
+enqueueing, including a returned enqueue error. Identity/resource-generation changes reset
+that schedule (`0x140adfedf..0x140ae004d`). Our session connect/end events reset the schedule;
+accepted catalog 101 stops it, including an empty catalog. The native catalog event branch
+`0x14116065d` sets the availability byte before replacing its catalog vector; the app mirror
+copies that byte into Lua model `+0x1580` (`0x140ae044d`, `0x140ae05aa`, `0x140ae19cb`).
+
+Channel 3 hello is kind 1, payload the ten ASCII
 bytes `questlog40`: exactly `KLDN\x01\x03\x01questlog40` (17 bytes).
 Its serializer is `0x144d426f0..0x144d427d6`; `0x144d42a00` sends it on opcode `0x1ff`;
 the world-socket path calls it at `0x1406a4890`. No separate quest-log admission toggle was
 found. Channel 3 negotiation does not depend on receiving the LFG catalog.
 
-The native hello is **after `CMSG_PLAYER_LOGIN`**, not a pre-login socket capability.
+The native quest hello is **after `CMSG_PLAYER_LOGIN`** and its login prelude.
 In `0x14069f1f0` the successful path sends opcode `0x3d` at `0x1406a0233`, branches via
 `0x1406a0289` to `0x14069face`, sends active mover `0x26a` at `0x14069fb05`, and enters
-the account-data prelude via `0x14069fc6a`. Prelude completion reaches
-`0x1406a474e..0x1406a4839`, then the hello at `0x1406a4890` before the session is split.
-Our IO sends player login before publishing `SessionEvent::Connected`; its first app-side
-commands contain the feature hellos, and subsequent world events follow Connected in FIFO
-order. The app-loop delay is not evidence of a native protocol-order violation. Do not move
-hello ahead of player login based on the hello callsite alone.
+the account-data prelude via `0x14069fc6a`. The native opcode dispatcher constructs tutorial
+`0xfd` at `0x1416df50c..0x1416df56d` and account-data digests `0x209` at
+`0x1416e21f2..0x1416e2316`. The prelude recognizes these and account-data updates `0x20c`
+(`0x1406a34d1..0x1406a34e5`). Its completion guard `0x1406a4092..0x1406a40ee` requires
+both tutorial and digest observations, with all eight pending-import bytes cleared.
+It then reaches `0x1406a522b..0x1406a52bf`, `0x1406a474e..0x1406a4839`, and the single
+quest hello at `0x1406a4890`. World verification `0x236` is handled by the generic buffering
+path (`0x1416e25a5`, `0x1406a3742..0x1406a381e`); it is not an additional readiness gate.
+
+Our IO publishes `SessionEvent::Connected` before subsequent world events in FIFO order.
+Finder negotiation starts there and follows the bounded immediate/15-second schedule above.
+Quest ownership also starts there, seeding tutorial readiness from any cached tutorial bank,
+but its one hello waits for both prelude observations. A valid digest received during
+authentication or character selection is cached only as a boolean. IO consumes that flag for
+one entry and emits the payload-free `AccountDataMd5Observed` immediately after Connected;
+rejoining a session clears the cached flag. An ordinary streamed digest supplies the same
+readiness signal. Neither path replays cached settings payloads. Our local-only settings
+perform no imports or uploads, so there are no pending imports to await; readiness uses
+neither a fixed sleep nor a world-verification gate.
 
 ## Channel 3: twenty extra quest slots
 
@@ -197,6 +228,8 @@ suffix before constructing an update. They may preserve unknown trailing/TLV con
 | 109 / `0x1417040c4` | >=30 bytes, completion layout below |
 
 Catalog 101 records are `id:u16, lookup_a:u32, lookup_b:u32, suffix:u8, low:u8, high:u8`.
+The native append loop `0x141704293..0x141704367` preserves record order and duplicate IDs;
+it validates row bounds without adding an ID uniqueness requirement.
 The last byte is **not an eligibility boolean**. Native app code computes level eligibility
 from low/high (`0x140ae07dc..0x140ae07f7`) and builds a name from a lookup plus optional
 suffix (`0x140ae0882..0x140ae0a55`). The exact provenance of both lookup IDs is still being
@@ -271,13 +304,19 @@ duplicate/out-of-range extra indexes; snapshot atomicity and zero-ID delta clear
 
 Session/UI fixtures cover two proposals with different IDs and late answers; countdowns
 based on monotonic receipt time; queued solo/party, role selection, decline/leave;
-travel allowed/denied/cooldown/return; state before catalog; unavailable peer; handshake once
+travel allowed/denied/cooldown/return; state before catalog; unavailable peer; bounded handshake
 per world connection; reconnect/character reset; capacity shrink and later expansion without
 invented server deletion; unchanged stock LFG and stock object-field decoding.
 
 Only the user performs live queueing, proposal acceptance, teleportation, dungeon completion,
 and accepting/completing/abandoning/relogging extra quests. Static instructions and synthetic
 fixtures do not establish those live outcomes or prove native policy where noted unknown.
+
+The user's manual comparison of frozen build `413574eb` confirmed saved sign-in without a
+browser, but its finder remained unavailable and the quest limit showed 20. The official
+client on the same staging server showed a working finder and a 40-slot limit. These are
+observed results for that build, not a claim that every session must negotiate 40. The mode,
+retry and prelude-readiness fixes described here still await a new manual comparison.
 
 ## Reproducing static evidence
 
