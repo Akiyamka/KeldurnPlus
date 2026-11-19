@@ -516,3 +516,137 @@ fn a_downloaded_section_is_kept_as_the_server_sent_it() {
         "nothing changed on either side"
     );
 }
+
+/// The local launcher profile loads per-character files before receiving any server digest.
+#[test]
+fn keldurn_local_readers_load_files_without_server_md5() {
+    use crate::glue_session::roster::{test_character, Roster};
+    use benilla_ui::script::UiScript;
+
+    let home = Home::new("keldurn-local-readers");
+    home.put(
+        "macros/account.txt",
+        b"MACRO 1 \"LocalAccount\" Ability_Ambush\n/say local\nEND\n",
+    );
+    home.put(
+        "macros/Realm-Probesix.txt",
+        b"MACRO 16777217 \"LocalCharacter\" Ability_Ambush\n/say character\nEND\n",
+    );
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let mut app = App::new();
+    app.add_plugins(crate::ui_macro::UiMacroPlugin);
+    let world = app.world_mut();
+    world.insert_resource(crate::ui_action::PlayerActions::default());
+    world.init_resource::<crate::ui_action::ActionSlots>();
+    world.init_resource::<crate::ui_macro::MacroFiles>();
+    world.insert_resource(NetCommands(tx));
+    world.insert_resource(Roster::with_pending_pick(
+        vec![test_character(7, "Probesix")],
+        7,
+    ));
+    world.insert_resource(AccountData(Mutex::new(State::configured(true, true))));
+    prepare_local_settings(world);
+    {
+        let data = world.resource::<AccountData>();
+        assert_eq!(data.lock().identity, Some(me()));
+        for section in 0..ACCOUNT_DATA_SECTIONS {
+            assert!(
+                data.register(section),
+                "local section {section} waited for the server"
+            );
+        }
+    }
+    let mut script = UiScript::new().unwrap();
+    crate::ui_macro::register_macro_readers(world, &mut script);
+    let names: Vec<_> = script.macros().views().map(|m| m.name.clone()).collect();
+    assert_eq!(names, ["LocalAccount", "LocalCharacter"]);
+    assert!(rx.try_recv().is_err());
+
+    // A reload reads this profile again rather than becoming held on a missing server copy.
+    prepare_local_settings(world);
+    let mut reloaded = UiScript::new().unwrap();
+    crate::ui_macro::register_macro_readers(world, &mut reloaded);
+    assert_eq!(reloaded.macros().views().count(), 2);
+    assert!(rx.try_recv().is_err());
+
+    // Another character seats a different local file, never the previous VM's character scope.
+    home.put(
+        "macros/Realm-OtherCharacter.txt",
+        b"MACRO 16777217 \"OtherCharacter\" Ability_Ambush\n/say other\nEND\n",
+    );
+    world.insert_resource(Roster::with_pending_pick(
+        vec![test_character(8, "OtherCharacter")],
+        8,
+    ));
+    prepare_local_settings(world);
+    let mut switched = UiScript::new().unwrap();
+    crate::ui_macro::register_macro_readers(world, &mut switched);
+    let names: Vec<_> = switched.macros().views().map(|m| m.name.clone()).collect();
+    assert_eq!(names, ["LocalAccount", "OtherCharacter"]);
+
+    // The normal saver still writes edits to the selected profile, including before any MD5.
+    world.insert_non_send_resource(switched);
+    app.world()
+        .non_send_resource::<UiScript>()
+        .run("EditMacro(1, 'SavedAccount', nil, '/say saved')")
+        .unwrap();
+    app.update();
+    let saved = String::from_utf8(home.get("macros/account.txt").unwrap()).unwrap();
+    assert!(saved.contains("SavedAccount") && saved.contains("/say saved"));
+    let saved = String::from_utf8(home.get("macros/Realm-OtherCharacter.txt").unwrap()).unwrap();
+    assert!(saved.contains("OtherCharacter") && !saved.contains("LocalCharacter"));
+    let data = app.world().resource::<AccountData>();
+    data.shut_down_ui();
+    data.flush(app.world().resource::<NetCommands>());
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn keldurn_local_settings_never_import_request_or_upload_sections() {
+    let home = Home::new("keldurn-local-network");
+    let layout = b"Frame: ChatFrame1\nFrameLevel: 1\n";
+    let macros = b"MACRO 1 \"Mine\" Ability_Ambush\nEND\n";
+    home.put("layout/Realm-Probesix.txt", layout);
+    home.put("macros/account.txt", macros);
+    let mut s = State::configured(true, true);
+    s.prepare_local(Some(me()));
+    s.readers.fill(true);
+    assert!(run(|send| s.reconcile(&[[0x77; 16]; 8], Some(me()), send)).is_empty());
+    assert_eq!(s.pending, [false; 8]);
+    s.arrive(&download(LAYOUT as u32, b"REMOTE LAYOUT"));
+    s.arrive(&download(4, b"REMOTE MACROS"));
+    assert_eq!(home.get("layout/Realm-Probesix.txt").unwrap(), layout);
+    assert_eq!(home.get("macros/account.txt").unwrap(), macros);
+    assert!(home.get("cache.md5").is_none());
+
+    let data = AccountData(Mutex::new(s));
+    data.saved(&[2, 3, 4, 5, 6, 7]);
+    data.shut_down_ui();
+    assert_eq!(data.lock().timers, [None; 8]);
+    // Even a timer armed by another caller cannot leak local files to the server.
+    data.lock().timers.fill(Some(Instant::now()));
+    assert!(run(|send| data.lock().fire(None, send)).is_empty());
+    let (tx, rx) = crossbeam_channel::unbounded();
+    data.flush(&NetCommands(tx));
+    assert!(rx.try_recv().is_err());
+    data.lock().reset();
+    assert!(
+        data.lock().local_only,
+        "logout must retain the launcher's mode"
+    );
+    assert_eq!(data.lock().pending, [false; 8]);
+    data.lock()
+        .prepare_local(Some(("OtherRealm".into(), "OtherCharacter".into())));
+    assert_eq!(
+        data.lock().identity,
+        Some(("OtherRealm".into(), "OtherCharacter".into()))
+    );
+    assert!(run(|send| data.lock().reconcile(&[[0x88; 16]; 8], Some(me()), send)).is_empty());
+    assert_eq!(
+        data.lock().identity,
+        Some(("OtherRealm".into(), "OtherCharacter".into())),
+        "server MD5 must not change a local character profile"
+    );
+    assert!(rx.try_recv().is_err());
+    assert_eq!(home.get("layout/Realm-Probesix.txt").unwrap(), layout);
+}

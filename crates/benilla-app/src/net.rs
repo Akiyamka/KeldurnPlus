@@ -74,7 +74,7 @@ pub(crate) struct NetOffline;
 impl Plugin for NetPlugin {
     fn build(&self, app: &mut App) {
         let handles = io::spawn_net(self.connect);
-        if !self.connect {
+        if handles.offline {
             app.insert_resource(NetOffline);
         }
         game_time::register(app);

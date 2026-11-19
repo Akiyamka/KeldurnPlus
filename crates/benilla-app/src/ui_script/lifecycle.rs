@@ -511,6 +511,7 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
 
 /// [`load_ingame_ui_on_world_entry`] under the `"player"` its edge has.
 fn load_ingame_ui_seated(world: &mut World, seat: LoadSeat) {
+    crate::account_data::prepare_local_settings(world);
     // `UI_Init` zeroes the release timer (`0x490131`, `0x490137`), with or without a UI; its
     // place in the load is unseen here, as the new VM reads the death snapshot only after it.
     crate::death::zero_release_timer(world);

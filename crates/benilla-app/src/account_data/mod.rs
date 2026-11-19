@@ -2,6 +2,9 @@
 //! configuration, key bindings and macros account-wide and per character, the window layout and
 //! the chat setup per character), kept in step by digest (benilla-re `net/accountdata`).
 //!
+//! Keldurn deviation: `KELDURN_LOCAL_SETTINGS=1` settles sections from local files before the
+//! UI loads. Server digests and blobs do not import, upload or hold any local setting.
+//!
 //! - Every world entry starts with all eight pending (`0x5af840`, from `0x4015e7`).
 //! - The server's digests (`SMSG_ACCOUNT_DATA_MD5`, `0x5af8e0`) meet each section's own and the
 //!   one cached when they last agreed ([`check`]); a section changed here goes up
@@ -143,6 +146,11 @@ impl AccountData {
     pub(crate) fn shut_down_ui(&self) {
         let at = Instant::now() + SAVE_DELAY;
         let mut state = self.lock();
+        if state.local_only {
+            state.saved.fill(false);
+            state.timers.fill(None);
+            return;
+        }
         for s in 0..ACCOUNT_DATA_SECTIONS {
             let writes = s == LAYOUT || s == CHAT || std::mem::take(&mut state.saved[s]);
             if writes && !state.pending[s] {
@@ -188,7 +196,10 @@ impl AccountData {
 
 /// The eight records' fields that matter here, and what reads the files.
 pub(crate) struct State {
-    /// The character the per-character sections belong to, seated by the server's digests.
+    /// A launcher-selected local profile never imports or uploads server sections.
+    local_only: bool,
+    /// The character the per-character sections belong to, seated by server digests or the
+    /// local profile's UI load.
     identity: Option<Identity>,
     /// The pending byte (`+0xc`): set at world entry and by a request, cleared by the check and by
     /// the section's arrival.
@@ -210,11 +221,21 @@ pub(crate) struct State {
 
 impl Default for State {
     fn default() -> Self {
+        Self::configured(
+            crate::run_mode::local_settings_only(),
+            crate::local_state::home().is_some(),
+        )
+    }
+}
+
+impl State {
+    fn configured(local_only: bool, persisted: bool) -> Self {
         Self {
+            local_only,
             identity: None,
             // With no state folder (a capture, a unit test) the sections are the session's alone:
             // the digests are never checked ([`on_digests`]), so none waits for them.
-            pending: [crate::local_state::home().is_some(); ACCOUNT_DATA_SECTIONS],
+            pending: [persisted && !local_only; ACCOUNT_DATA_SECTIONS],
             readers: [false; ACCOUNT_DATA_SECTIONS],
             cache: [[0; 16]; ACCOUNT_DATA_SECTIONS],
             saved: [false; ACCOUNT_DATA_SECTIONS],
@@ -226,6 +247,19 @@ impl Default for State {
 }
 
 impl State {
+    /// Seat a local profile independently of server MD5 delivery. The UI's existing readers
+    /// then read their normal files immediately, including on `/reload`.
+    fn prepare_local(&mut self, identity: Option<Identity>) {
+        if !self.local_only {
+            return;
+        }
+        self.identity = identity;
+        self.pending.fill(false);
+        self.timers.fill(None);
+        self.saved.fill(false);
+        self.owed.fill(None);
+    }
+
     /// The default bindings, `WTF\DefaultBindings.wtf` as the loader takes it.
     fn defaults(&mut self) -> &[KeyBinding] {
         self.defaults.get_or_insert_with(|| {
@@ -247,7 +281,7 @@ impl State {
         *self = Self {
             cache,
             defaults,
-            ..Self::default()
+            ..Self::configured(self.local_only, crate::local_state::home().is_some())
         };
     }
 
@@ -259,6 +293,9 @@ impl State {
         identity: Option<Identity>,
         send: &mut dyn FnMut(ClientCommand),
     ) {
+        if self.local_only {
+            return;
+        }
         self.identity = identity;
         read_cache(&mut self.cache);
         for (s, server) in server.iter().enumerate() {
@@ -302,6 +339,9 @@ impl State {
     /// reader owed, stored or not (`0x5afd08`-`0x5afd19`). The section number is the server's and
     /// the reference checks no range (`0x5afd01`); one past the table is dropped here.
     fn arrive(&mut self, data: &UpdateAccountData) {
+        if self.local_only {
+            return;
+        }
         let s = data.section as usize;
         if s >= ACCOUNT_DATA_SECTIONS {
             warn!("account data: the server sent section {s}, past the eight");
@@ -320,6 +360,10 @@ impl State {
     /// The save timers due by `now` (every armed one for `None`): each runs `0x5afd70`, which
     /// uploads the section when its digest left the cache, caches it and saves the cache.
     fn fire(&mut self, now: Option<Instant>, send: &mut dyn FnMut(ClientCommand)) {
+        if self.local_only {
+            self.timers.fill(None);
+            return;
+        }
         for s in 0..ACCOUNT_DATA_SECTIONS {
             let due = self.timers[s].is_some_and(|at| now.is_none_or(|now| at <= now));
             if !due {
@@ -374,6 +418,17 @@ fn write_cache(cache: &[AccountDataDigest; ACCOUNT_DATA_SECTIONS]) {
     };
     if let Err(e) = crate::local_state::write_atomic_bytes(&path, cache.as_flattened()) {
         warn!("account data: saving {}: {e}", path.display());
+    }
+}
+
+/// Called before the world-entry/reload VM registers any settings reader. The roster already
+/// owns the chosen character here, so local per-character files do not wait for server digests.
+pub(crate) fn prepare_local_settings(world: &mut World) {
+    let identity = world
+        .get_resource::<crate::glue_session::roster::Roster>()
+        .and_then(crate::ui_macro::identity);
+    if let Some(data) = world.get_resource::<AccountData>() {
+        data.lock().prepare_local(identity);
     }
 }
 
