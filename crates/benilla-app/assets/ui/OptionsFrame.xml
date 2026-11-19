@@ -1513,7 +1513,7 @@
         -- `BenillaOptionsPage_Refresh` shows `row.pending` ahead of the stored value.
         BENILLA_ADVGFX_POLL = 0.25
 
-        function AdvGfx_Signature()
+        function BenillaAdvGfx_Signature()
             local out = ""
             for _, rkey in ipairs(BENILLA_OPTIONS_PAGE_ROWS.AdvancedGraphics) do
                 local row = getglobal("BenillaOptionsFrameContainerBodyAdvancedGraphics" .. rkey)
@@ -1522,11 +1522,11 @@
             return out
         end
 
-        function AdvGfx_OnUpdate(page, elapsed)
+        function BenillaAdvGfx_OnUpdate(page, elapsed)
             page.since = (page.since or 0) + (elapsed or 0)
             if page.since < BENILLA_ADVGFX_POLL then return end
             page.since = 0
-            local sig = AdvGfx_Signature()
+            local sig = BenillaAdvGfx_Signature()
             if sig == page.sig then return end
             page.sig = sig
             BenillaOptionsPage_Refresh("AdvancedGraphics")
@@ -3370,14 +3370,14 @@
                                             </OnLoad></Scripts>
                                         </Frame>
                                     </Frames>
-                                    <!-- The poll (see AdvGfx_OnUpdate): this is the one page whose
+                                    <!-- The poll (see BenillaAdvGfx_OnUpdate): this is the one page whose
                                          settings move from outside it — the Lighting Quality row
                                          writes its members through the host, and the console and
                                          the dev lighting panel reach the same CVars while the page
                                          is open. A signature compare four times a second, and a
                                          refresh only when it actually moves. -->
                                     <Scripts>
-                                        <OnUpdate>AdvGfx_OnUpdate(this, arg1)</OnUpdate>
+                                        <OnUpdate>BenillaAdvGfx_OnUpdate(this, arg1)</OnUpdate>
                                     </Scripts>
                                 </Frame>
                                 <!-- 1.12's AdvancedOptionsCombatText box, as uvar rows. -->
