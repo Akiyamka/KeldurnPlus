@@ -1176,6 +1176,8 @@ pub enum SessionEvent {
     WhoResults(WhoResults),
     /// A looking-for-group reply (`MSG_LOOKING_FOR_GROUP`): `UPDATE_LFG_LIST`.
     LfgResults(LfgResults),
+    /// An opaque Keldurn envelope, delivered even when its version or channel is unsupported.
+    KeldurnExtension(crate::messages::KeldurnExtension),
     /// A guild's name, ten rank names and tabard (`SMSG_GUILD_QUERY_RESPONSE`), cached by id.
     GuildQueryResponse(GuildQueryResponse),
     /// The whole guild (`SMSG_GUILD_ROSTER`), a complete snapshot that replaces what is held.

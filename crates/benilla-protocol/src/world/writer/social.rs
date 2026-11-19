@@ -35,6 +35,14 @@ impl WorldWriter {
         )
     }
 
+    /// Native Keldurn build 10 multiplexes its optional channels on opcode `0x1ff`.
+    pub fn keldurn_extension(&mut self, channel: u8, kind: u8, payload: &[u8]) -> Result<()> {
+        self.send(
+            opcode::MSG_LOOKING_FOR_GROUP,
+            &messages::keldurn_extension(channel, kind, payload)?,
+        )
+    }
+
     /// Drop a friend by guid (`CMSG_DEL_FRIEND`); acked with `FRIEND_REMOVED`.
     pub fn del_friend(&mut self, guid: u64) -> Result<()> {
         self.send(opcode::CMSG_DEL_FRIEND, &messages::del_friend(guid))
