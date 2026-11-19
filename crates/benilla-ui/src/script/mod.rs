@@ -323,7 +323,6 @@ pub use cvar_checks::{
     check_camera_yaw, check_farclip, check_farclip_extended, check_frill_density, check_refresh,
     check_shadow_level, check_small_cull, check_tex_lod_bias, check_triple_buffer, CvarCheck,
     CvarRows, CvarVerdict, MONKEY_FARCLIP_MAX,
-
 };
 pub use cvars::small_cull_text;
 pub use cvars::{
@@ -446,10 +445,11 @@ pub use quest::{
 };
 pub use quest_live::{
     QuestClock, QuestClockRead, QuestCoinage, QuestCreatureName, QuestHeld, QuestObjectName,
-    QuestPlayer, QuestSlots, QuestStanding, QuestText,
+    QuestPlayer, QuestSlots, QuestStanding, QuestText, UnifiedQuestSlots,
 };
 pub use quest_log::{
-    QuestBlip, QuestLogCarry, QuestObjectiveView, QuestRecordView, QuestSlotView, QUEST_LOG_SLOTS,
+    QuestBlip, QuestLogCarry, QuestLogSlotsView, QuestObjectiveView, QuestRecordView,
+    QuestSlotView, MAX_QUEST_LOG_SLOTS, QUEST_LOG_SLOTS,
 };
 pub(crate) use region::{
     apply_texture_name, apply_wrap_attrs, implicit_creation_anchor_lua, install_loaded_texture,
