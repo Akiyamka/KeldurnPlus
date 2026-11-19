@@ -89,15 +89,13 @@ def extract_rpm(rpm, stage):
                 break
             if parent.is_symlink():
                 raise RuntimeError(f"RPM path has symlink parent: {name}")
-    payload = subprocess.Popen(["rpm2cpio", str(rpm)], stdout=subprocess.PIPE)
-    try:
+    # cpio stops at its trailer; a pipe can SIGPIPE rpm2cpio on trailing padding.
+    # Finish and verify conversion first, then extract from a seekable local file.
+    with tempfile.TemporaryFile(dir=stage) as payload:
+        run("rpm2cpio", str(rpm), stdout=payload)
+        payload.seek(0)
         run("cpio", "--extract", "--make-directories", "--no-absolute-filenames",
-            "--no-preserve-owner", "--quiet", cwd=stage, stdin=payload.stdout)
-    finally:
-        payload.stdout.close()
-        status = payload.wait()
-    if status:
-        raise RuntimeError(f"rpm2cpio failed: {rpm}")
+            "--no-preserve-owner", "--quiet", cwd=stage, stdin=payload)
 
 
 def install_sdk(sdk):
