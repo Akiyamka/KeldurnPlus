@@ -678,7 +678,7 @@ mod tests {
             addon_info: None,
         };
         world
-            .run_system_once_with(connected(), on_connected)
+            .run_system_once_with(on_connected, connected())
             .unwrap();
         assert_eq!(hello_payload(rx.try_recv().unwrap()), [1]);
         world.run_system_once(feed_snapshot).unwrap();
@@ -702,11 +702,11 @@ mod tests {
             benilla_protocol::decode(packet).pop().unwrap()
         };
         for event in [incoming(3, &[0]), incoming(1, &[1])] {
-            world.run_system_once_with(event, on_extension).unwrap();
+            world.run_system_once_with(on_extension, event).unwrap();
             assert!(!world.resource::<DungeonState>().available);
         }
         world
-            .run_system_once_with(incoming(1, &[0]), on_extension)
+            .run_system_once_with(on_extension, incoming(1, &[0]))
             .unwrap();
         assert!(world.resource::<DungeonState>().available);
         world.resource_mut::<DungeonState>().last_hello = Some(Instant::now() - HELLO_INTERVAL);
@@ -723,13 +723,13 @@ mod tests {
                 end: benilla_protocol::SessionEnd::Lost,
             },
         ] {
-            world.run_system_once_with(end, on_end).unwrap();
+            world.run_system_once_with(on_end, end).unwrap();
             let state = world.resource::<DungeonState>();
             assert!(!state.connected && !state.available);
             assert_eq!(state.hello_attempts, 0);
             assert!(state.last_hello.is_none());
             world
-                .run_system_once_with(connected(), on_connected)
+                .run_system_once_with(on_connected, connected())
                 .unwrap();
             assert_eq!(hello_payload(rx.try_recv().unwrap()), [1]);
             assert_eq!(world.resource::<DungeonState>().hello_attempts, 1);
