@@ -44,3 +44,4 @@ __pycache__/
 /wow-addons-vanilla
 # Shared, rootless development SDK; never commit downloaded RPM contents.
 .keldurn-sdk/
+.build/
