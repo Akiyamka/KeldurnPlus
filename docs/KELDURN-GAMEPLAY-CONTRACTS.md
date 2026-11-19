@@ -198,6 +198,15 @@ solo tank/healer/DPS, then group tank/healer/DPS. Native application
 `0x140ae0803..0x140ae0840` copies record bytes 2..4 to model row `+0x1d..0x1f`, bytes 5..7
 to `+0x20..0x22`; these are the corresponding `GetDungeonInfo` results.
 
+Our name resolver uses the existing `AreaTableCatalog` with a numeric fallback. Identifying
+the native optional resource as that catalog remains an **inference** from its 56-byte keyed
+rows. A read-only check of the active local `AreaTable.dbc` (object SHA-256
+`ac4c33c2ae65d37ab801050adf489ea5286d7dd9f9ebf78e6e5c7120418a3528`, 1081 rows)
+confirmed the expected area/map/name tuples: 2437/389/Ragefire Chasm,
+1581/36/The Deadmines, 718/43/Wailing Caverns, 209/33/Shadowfang Keep,
+796/189/Scarlet Monastery and 2017/329/Stratholme. This validates local name lookup for
+known tuples without claiming a live catalog capture or exact native resource type.
+
 For state 102 let `A` follow its selected IDs. Mandatory remainder is 18 bytes:
 `A+0 waited:u32, +4 destination:u16, +6 need_tank:u8, +7 need_healer:u8,
 +8 need_dps:u8, +9 lockout:u32, +13 stone_ban:u32, +17 leader:bool`.
