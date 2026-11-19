@@ -1,11 +1,18 @@
-//! Decode an installed ambience bed through both Kira paths, without opening an audio device.
-//! Run explicitly with WOW_DATA pointing to the installed Keldurn Data directory.
+//! Decode installed audio through both Kira paths, without opening an audio device.
+//! Run with WOW_DATA pointing to Keldurn Data; optional arguments select virtual audio files.
 
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::time::{Duration, Instant};
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use benilla_formats::{Chain, ResourceFile};
-use kira::sound::{static_sound::StaticSoundData, streaming::StreamingSoundData};
+use kira::backend::mock::{MockBackend, MockBackendSettings};
+use kira::sound::{
+    static_sound::StaticSoundData,
+    streaming::{StreamingSoundData, StreamingSoundHandle},
+    FromFileError,
+};
+use kira::{AudioManager, AudioManagerSettings};
 use symphonia::core::io::MediaSource;
 
 struct Source(ResourceFile);
@@ -40,7 +47,38 @@ fn main() -> Result<()> {
         chain.manifest_path().is_some(),
         "this probe requires the Keldurn backend"
     );
-    let name = "Sound\\Ambience\\ZoneAmbience\\ForestNormalDay.wav";
+    let mut names: Vec<String> = std::env::args().skip(1).collect();
+    if names.is_empty() {
+        names.push("Sound\\Ambience\\ZoneAmbience\\ForestNormalDay.wav".into());
+    }
+    for name in names {
+        probe(&chain, &name).with_context(|| format!("probing audio {name}"))?;
+    }
+    Ok(())
+}
+
+fn pump(
+    manager: &mut AudioManager<MockBackend>,
+    handle: &mut StreamingSoundHandle<FromFileError>,
+    until: f64,
+) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while handle.position() < until {
+        manager.backend_mut().on_start_processing();
+        manager.backend_mut().process();
+        if let Some(error) = handle.pop_error() {
+            return Err(error).context("background streaming decoder");
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "background streaming made no progress"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Ok(())
+}
+
+fn probe(chain: &Chain, name: &str) -> Result<()> {
     let resolved = chain.file_for(name)?;
     let mut file = resolved.open()?;
     let end = file.seek(SeekFrom::End(0))?;
@@ -55,10 +93,29 @@ fn main() -> Result<()> {
         streamed.num_frames() == decoded.num_frames(),
         "streaming/full frame counts differ"
     );
+    let duration = streamed.duration().as_secs_f64();
+    let mut manager = AudioManager::<MockBackend>::new(AudioManagerSettings {
+        backend_settings: MockBackendSettings {
+            sample_rate: decoded.sample_rate,
+        },
+        internal_buffer_size: 512,
+        ..Default::default()
+    })
+    .map_err(|()| anyhow!("initializing the device-free mock renderer"))?;
+    let mut handle = manager
+        .play(streamed)
+        .context("starting the streaming decoder")?;
+    pump(&mut manager, &mut handle, (duration / 4.0).min(1.0))?;
+    if duration > 2.0 {
+        let middle = duration / 2.0;
+        handle.seek_to(middle);
+        pump(&mut manager, &mut handle, middle + 0.25)?;
+    }
     println!(
-        "AUDIO: {name}: {} source bytes, {} decoded frames, streaming frames agree",
+        "AUDIO: {name}: {} source bytes, {} decoded frames, streaming advanced to {:.3}s",
         resolved.size(),
-        decoded.num_frames()
+        decoded.num_frames(),
+        handle.position()
     );
     Ok(())
 }
