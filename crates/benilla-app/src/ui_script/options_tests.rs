@@ -2052,7 +2052,7 @@ fn water_quality_writes_numeric_tiers_with_localised_labels() {
                 "return {ADVGFX}RowWaterQualityDropdownText:GetText()"
             ))
             .unwrap(),
-            labels[1]
+            labels[2]
         );
         assert_eq!(
             s.eval::<String>(&format!("return {ADVGFX}RowLavaGlowLabel:GetText()"))
