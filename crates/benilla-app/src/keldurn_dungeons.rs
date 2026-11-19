@@ -155,6 +155,7 @@ impl DungeonState {
     fn snapshot(&self, now: Instant) -> DungeonSnapshot {
         let status = self.status.as_ref();
         let extended = status.and_then(|(s, _)| s.extended.as_ref());
+        let in_group = self.in_group || status.is_some_and(|(s, _)| matches!(s.state, 2 | 4));
         let queued = status.is_some_and(|(s, _)| matches!(s.state, 1..=3));
         let proposal = self
             .proposal
@@ -190,6 +191,47 @@ impl DungeonState {
             _ if self.available => "Choose roles and dungeons to join the queue.".to_owned(),
             _ => "Dungeon finder is unavailable on this session.".to_owned(),
         };
+        let mut catalog: Vec<DungeonEntryView> = self
+            .catalog
+            .iter()
+            .map(|d| DungeonEntryView {
+                id: d.id,
+                name: self.name(d.id),
+                min_level: d.min_level,
+                max_level: d.max_level,
+                // Native desktop `KeldurnLFG.xml:199`: a party may select a lower-level dungeon.
+                eligible: self.level >= u32::from(d.min_level)
+                    && (in_group || self.level <= u32::from(d.max_level)),
+                queue_text: self
+                    .counts
+                    .get(&d.id)
+                    .map(|c| {
+                        format!(
+                            "Solo T/H/D {}/{}/{} · Groups {}/{}/{}",
+                            c.solo[0], c.solo[1], c.solo[2], c.group[0], c.group[1], c.group[2]
+                        )
+                    })
+                    .unwrap_or_default(),
+            })
+            .collect();
+        // Native desktop adds roulette locally only after extended status (`KeldurnLFG.xml:204`).
+        if !in_group && catalog.iter().any(|d| d.eligible) && !catalog.iter().any(|d| d.id == 0) {
+            if let Some(extended) = extended {
+                catalog.insert(
+                    0,
+                    DungeonEntryView {
+                        id: 0,
+                        name: self.name(0),
+                        eligible: true,
+                        queue_text: format!(
+                            "Level band T/H/D {}/{}/{}",
+                            extended.tank, extended.healer, extended.damage
+                        ),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
         DungeonSnapshot {
             available: self.available && self.connected,
             roles_allowed: class_roles(self.class),
@@ -201,7 +243,7 @@ impl DungeonState {
                 !matches!(intent, DungeonIntent::Counts)
                     && now.saturating_duration_since(*at) < PENDING_TIMEOUT
             }),
-            in_group: self.in_group || status.is_some_and(|(s, _)| matches!(s.state, 2 | 4)),
+            in_group,
             leader: self.own_leader || status.is_some_and(|(s, _)| s.leader),
             party_members: self.party_members.max(extended.map_or(0, |e| e.members)),
             raid: self.raid,
@@ -209,28 +251,7 @@ impl DungeonState {
             can_return: extended.is_some_and(|s| s.returning),
             status_text,
             notice: self.notice.clone(),
-            catalog: self
-                .catalog
-                .iter()
-                .map(|d| DungeonEntryView {
-                    id: d.id,
-                    name: self.name(d.id),
-                    min_level: d.min_level,
-                    max_level: d.max_level,
-                    eligible: self.level >= u32::from(d.min_level)
-                        && self.level <= u32::from(d.max_level),
-                    queue_text: self
-                        .counts
-                        .get(&d.id)
-                        .map(|c| {
-                            format!(
-                                "Solo T/H/D {}/{}/{} · Groups {}/{}/{}",
-                                c.solo[0], c.solo[1], c.solo[2], c.group[0], c.group[1], c.group[2]
-                            )
-                        })
-                        .unwrap_or_default(),
-                })
-                .collect(),
+            catalog,
             proposal,
             completion: self.completion.as_ref().map(|c| DungeonCompletionView {
                 dungeon: c.dungeon,
@@ -589,6 +610,72 @@ mod tests {
         assert_eq!(wing_name(14), Some("Live"));
         assert_eq!(wing_name(0), None);
         assert_eq!(wing_name(255), None);
+    }
+
+    #[test]
+    fn party_leaders_can_choose_lower_dungeons_but_solo_and_below_minimum_cannot() {
+        let now = Instant::now();
+        let mut s = state();
+        s.level = 60;
+        assert!(s
+            .snapshot(now)
+            .validate(&DungeonIntent::Join {
+                roles: 4,
+                dungeons: vec![1]
+            })
+            .is_err());
+        s.in_group = true;
+        s.own_leader = true;
+        s.party_members = 2;
+        assert!(s
+            .snapshot(now)
+            .validate(&DungeonIntent::SetDestination(1))
+            .is_ok());
+        assert!(s
+            .snapshot(now)
+            .validate(&DungeonIntent::FindMore {
+                dungeon: 1,
+                tank: 1,
+                healer: 1,
+                damage: 1
+            })
+            .is_ok());
+        s.level = 9;
+        assert!(s
+            .snapshot(now)
+            .validate(&DungeonIntent::SetDestination(1))
+            .is_err());
+        s.in_group = false;
+        assert!(!s.snapshot(now).catalog[0].eligible);
+    }
+
+    #[test]
+    fn roulette_is_a_synthetic_solo_choice_only_after_extended_status() {
+        let now = Instant::now();
+        let mut s = state();
+        assert!(!s.snapshot(now).catalog.iter().any(|d| d.id == 0));
+        s.apply(
+            DungeonMessage::Status(DungeonStatus {
+                extended: Some(DungeonExtendedStatus::default()),
+                ..Default::default()
+            }),
+            now,
+        );
+        assert_eq!(s.catalog.len(), 1, "never invent a wire catalog record");
+        assert!(s
+            .snapshot(now)
+            .validate(&DungeonIntent::Join {
+                roles: 4,
+                dungeons: vec![0]
+            })
+            .is_ok());
+        s.in_group = true;
+        s.own_leader = true;
+        assert!(!s.snapshot(now).catalog.iter().any(|d| d.id == 0));
+        assert!(s
+            .snapshot(now)
+            .validate(&DungeonIntent::SetDestination(0))
+            .is_err());
     }
 
     #[test]

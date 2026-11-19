@@ -150,7 +150,8 @@ local function refresh()
             end
             row.button:SetChecked(checked and true or false)
             enabled(row.button,ready and entry.eligible and not snapshot.queued)
-            row.text:SetText((entry.name or tostring(entry.id)).."  "..(entry.min_level or 0).."–"..(entry.max_level or 0).."\n"..(entry.queue_text or ""))
+            local levels=entry.id == 0 and "" or ("  "..(entry.min_level or 0).."–"..(entry.max_level or 0))
+            row.text:SetText((entry.name or tostring(entry.id))..levels.."\n"..(entry.queue_text or ""))
             row.text:SetTextColor(entry.eligible and 1 or .5, entry.eligible and 1 or .5, entry.eligible and 1 or .5)
         else row.button:Hide(); row.text:Hide() end
     end
