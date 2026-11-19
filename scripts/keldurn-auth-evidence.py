@@ -46,6 +46,20 @@ WINDOWS = {
     "play_missing_recommended_faction": (0x144289864, 0x1442898B4),
     "play_missing_account_faction": (0x14428A626, 0x14428A676),
     "play_missing_quest_history": (0x14428A67B, 0x14428A6D2),
+    "websocket_origin_object_and_default_port": (0x1442988D4, 0x144298988),
+    "https_default_port": (0x1449756D2, 0x1449756EE),
+    "https_default_port_result": (0x14497572E, 0x144975738),
+    "origin_string_passed_to_worker": (0x14429950B, 0x144299530),
+    "native_message_variant_jump": (0x14424C4E1, 0x14424C51E),
+    "native_message_variant_one_header": (0x14424C8C8, 0x14424C8EB),
+}
+DATA_WINDOWS = {
+    # Rust's encoded fmt strings: argument, literal length/text, argument, end.
+    "origin_format_without_explicit_port": (0x1457DC49A, 7),
+    "origin_format_with_explicit_port": (0x1457DC490, 10),
+    "message_variant_zero_frame_header": (0x144EE96F0, 8),
+    "message_variant_one_frame_header": (0x144EE96E0, 8),
+    "message_variant_two_frame_header": (0x144EE96D0, 8),
 }
 
 
@@ -121,6 +135,19 @@ def inspect(exe):
                 "user_agent": 0x1457753A0,
                 "set_cookie": 0x1456CB6E8,
             }.items()
+        },
+        "static_data_windows": {
+            name: {
+                "va": hex(address),
+                "hex": data[offset(address):offset(address) + length].hex(" "),
+            }
+            for name, (address, length) in DATA_WINDOWS.items()
+        },
+        "native_message_jump_targets": {
+            str(tag): hex(0x14586C0FC + int.from_bytes(
+                data[offset(0x14586C0FC) + 4 * tag:
+                     offset(0x14586C0FC) + 4 * tag + 4], "little", signed=True))
+            for tag in range(6)
         },
         "limits": [
             "Static inspection only; no client execution or authenticated requests.",
