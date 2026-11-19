@@ -50,7 +50,7 @@ fn launch() -> Result<()> {
     if !args.logout {
         std::fs::create_dir_all(&state).context("creating local client state")?;
     }
-    std::env::set_var("BENILLA_HOME", state);
+    std::env::set_var("BENILLA_HOME", &state);
     std::env::set_var("KELDURN_LOCAL_SETTINGS", "1");
     if args.offline {
         std::env::set_var("KELDURN_OFFLINE", "1");
@@ -78,6 +78,11 @@ fn launch() -> Result<()> {
         println!("Signed out of Keldurn.");
         return Ok(());
     };
+    keldurn_linux::finder::install(&state)?;
+    std::env::set_var("KELDURN_EXTENSIONS", "1");
+    if keldurn_linux::finder::enabled(&admission.metadata) {
+        std::env::set_var("KELDURN_DUNGEONS", "1");
+    }
     let bridges = BoundBridges::bind()?;
     std::env::set_var("WOW_HOST", bridges.login_addr.to_string());
     std::env::set_var("KELDURN_WORLD_HOST", bridges.world_addr.to_string());
