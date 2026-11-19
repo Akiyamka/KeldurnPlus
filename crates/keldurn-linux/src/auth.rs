@@ -430,7 +430,7 @@ mod tests {
         }
     }
     fn admission_body() -> Vec<u8> {
-        serde_json::to_vec(&serde_json::json!({"user":"fixture-user","pass":"fixture-password","realm":"Keldurn","faction_admission_mask":3,"recommended_faction":"alliance","account_faction":null,"quest_history":[],"keldurn_dungeons_client_enable":true})).unwrap()
+        serde_json::to_vec(&serde_json::json!({"user":"fixture-user","pass":"fixture-password","realm":"Keldurn","faction_admission_mask":3,"recommended_faction":"alliance","account_faction":null,"quest_history":[],"keldurn_dungeons_client_enable":"1"})).unwrap()
     }
     struct NoBrowser;
     impl Browser for NoBrowser {
@@ -532,6 +532,61 @@ mod tests {
             .metadata
             .contains_key("keldurn_dungeons_client_enable"));
         assert!(store.token.lock().unwrap().as_ref() == Some(&token('C')));
+    }
+
+    async fn assert_http_admission_finder_mode(flag: &'static str, extended: bool) {
+        let mut body: serde_json::Value = serde_json::from_slice(&admission_body()).unwrap();
+        body["keldurn_dungeons_client_enable"] = serde_json::json!(flag);
+        let play_body = serde_json::to_vec(&body).unwrap();
+        let play_calls = Arc::new(AtomicUsize::new(0));
+        let observed_play_calls = play_calls.clone();
+        let server = fixture(move |request| {
+            assert_eq!(request.method, "GET");
+            assert!(request.body.is_empty());
+            assert_eq!(request.header("User-Agent"), Some("Keldurn-Native/0.1"));
+            assert_eq!(request.header("X-Requested-With"), Some("keldurn"));
+            assert_eq!(request.header("Cookie"), Some(token('A').cookie().as_str()));
+            match request.target.as_str() {
+                "/api/me" => (200, vec![], b"{}".to_vec()),
+                "/api/play" => {
+                    observed_play_calls.fetch_add(1, Ordering::SeqCst);
+                    (200, vec![], play_body.clone())
+                }
+                _ => panic!("unexpected fixture request"),
+            }
+        })
+        .await;
+        let store = Arc::new(MemoryStore {
+            token: Mutex::new(Some(token('A'))),
+            ..Default::default()
+        });
+        let session = Session::load(store.clone()).await;
+        let admission = AuthClient::fixture(session, server.origin.clone(), server.client.clone())
+            .admission(&NoBrowser)
+            .await
+            .unwrap();
+
+        assert_eq!(play_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            admission
+                .metadata
+                .get("keldurn_dungeons_client_enable")
+                .and_then(serde_json::Value::as_str),
+            Some(flag)
+        );
+        assert_eq!(crate::finder::enabled(&admission.metadata), extended);
+        assert_eq!(*store.writes.lock().unwrap(), 0);
+        assert!(store.token.lock().unwrap().as_ref() == Some(&token('A')));
+    }
+
+    #[tokio::test]
+    async fn http_admission_string_zero_selects_legacy_finder_mode() {
+        assert_http_admission_finder_mode("0", false).await;
+    }
+
+    #[tokio::test]
+    async fn http_admission_string_one_selects_extended_finder_mode() {
+        assert_http_admission_finder_mode("1", true).await;
     }
 
     #[tokio::test]
