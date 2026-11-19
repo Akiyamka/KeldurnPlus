@@ -2,6 +2,8 @@
 
 Project root: `/path/to/workspace/keldurn-linux`; worktrees live beside it.
 Read [the local setup instructions](docs/KELDURN-SETUP.md) before building.
+See [the Keldurn launcher guide](crates/keldurn-linux/README.md) for launching with
+separate local state and opening the desktop dungeon finder with `/kfinder`.
 Use `bash scripts/keldurn-build-env.sh cargo ...` so caches, temporary files and
 build artifacts remain inside the project. Existing Rust 1.98.1 is read directly;
 the setup scripts do not install or update a user-global toolchain. Any write
