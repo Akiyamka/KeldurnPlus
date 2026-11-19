@@ -48,17 +48,22 @@ fn installed_resources_decode_through_the_content_store() {
         rgba.len()
     );
 
-    let name = "Character\\Human\\Male\\HumanMale.m2";
-    let bytes = chain.read(name).unwrap();
-    let parsed =
-        parse_m2(&mut Cursor::new(bytes.as_slice())).expect("M2 geometry/animation decode");
-    assert!(!parsed.model().vertices.is_empty());
-    assert!(!parsed.model().bones.is_empty());
-    println!(
-        "M2: {name}: {} vertices, {} bones",
-        parsed.model().vertices.len(),
-        parsed.model().bones.len()
-    );
+    for (name, version) in [
+        ("Character\\Human\\Male\\HumanMale.m2", 256u32),
+        ("Creature\\Cupid\\Cupid.m2", 257u32),
+    ] {
+        let bytes = chain.read(name).unwrap();
+        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), version);
+        let parsed =
+            parse_m2(&mut Cursor::new(bytes.as_slice())).expect("M2 geometry/animation decode");
+        assert!(!parsed.model().vertices.is_empty());
+        assert!(!parsed.model().bones.is_empty());
+        println!(
+            "M2 v{version}: {name}: {} vertices, {} bones",
+            parsed.model().vertices.len(),
+            parsed.model().bones.len()
+        );
+    }
 
     let root = "World\\WMO\\Azeroth\\Buildings\\Duskwood_Human_Farm\\Duskwood_Human_Farm.wmo";
     let group = "World\\WMO\\Azeroth\\Buildings\\Duskwood_Human_Farm\\Duskwood_Human_Farm_000.wmo";
