@@ -7,7 +7,7 @@
 use mlua::Lua;
 
 use super::live::{ask, LiveQuery};
-use super::{Model, QuestSlotView, QUEST_LOG_SLOTS};
+use super::{Model, QuestLogSlotsView, QuestSlotView, QUEST_LOG_SLOTS};
 
 /// The player's twenty quest slots, `PLAYER_QUEST_LOG_1_1` on (`0x4de73e`); declined while no
 /// player is held.
@@ -16,6 +16,15 @@ pub struct QuestSlots;
 
 impl LiveQuery for QuestSlots {
     type Answer = [QuestSlotView; QUEST_LOG_SLOTS];
+}
+
+/// The active player's descriptor slots and negotiated session extension. A host that only
+/// implements the legacy [`QuestSlots`] query continues to provide exactly twenty slots.
+#[derive(Clone, Copy, Debug)]
+pub struct UnifiedQuestSlots;
+
+impl LiveQuery for UnifiedQuestSlots {
+    type Answer = QuestLogSlotsView;
 }
 
 /// How many of an item the player holds, as a quest objective counts them: bags, bank and keyring
@@ -130,11 +139,13 @@ pub(super) fn text(lua: &Lua, details: &str, objectives: &str) -> (String, Strin
 }
 
 /// The quest slots now: the host's, else the VM's copy.
-pub(super) fn slots(lua: &Lua, model: &Model) -> [QuestSlotView; QUEST_LOG_SLOTS] {
-    ask(lua, &QuestSlots).unwrap_or(model.quest_store.slots)
+pub(super) fn slots(lua: &Lua, model: &Model) -> QuestLogSlotsView {
+    ask(lua, &UnifiedQuestSlots)
+        .or_else(|| ask(lua, &QuestSlots).map(QuestLogSlotsView::from))
+        .unwrap_or(model.quest_store.slots)
 }
 
-/// Slot `slot` now (`None` past the twenty).
+/// Slot `slot` now (`None` past this session's capacity).
 pub(super) fn slot(lua: &Lua, model: &Model, slot: u8) -> Option<QuestSlotView> {
     slots(lua, model).get(usize::from(slot)).copied()
 }

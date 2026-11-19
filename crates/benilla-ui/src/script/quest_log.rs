@@ -40,6 +40,11 @@ use super::quest_live;
 use super::Model;
 use crate::strings::{fill, global, Arg};
 
+mod slots;
+pub use slots::{QuestLogSlotsView, MAX_QUEST_LOG_SLOTS};
+#[cfg(test)]
+mod extended_tests;
+
 /// The quest slots, `PLAYER_QUEST_LOG_1_1` on, 12 bytes each (`0x4de73e`).
 pub const QUEST_LOG_SLOTS: usize = 20;
 
@@ -182,7 +187,7 @@ pub(crate) struct QuestLogState {
 /// The live inputs the verbs read, and the lookups in flight.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct QuestLogStore {
-    pub(crate) slots: [QuestSlotView; QUEST_LOG_SLOTS],
+    pub(crate) slots: QuestLogSlotsView,
     /// The quest cache's mirror, by quest id.
     pub(crate) records: HashMap<u32, QuestRecordView>,
     /// The records the list awaits (`[0xbb7498]`): while above 0, a rebuild returns at once.
@@ -1010,6 +1015,12 @@ impl super::UiScript {
     /// entry's, and the copy the rebuild and the getters fall back to with no host lent
     /// ([`super::QuestSlots`]).
     pub fn set_quest_slots(&mut self, slots: [QuestSlotView; QUEST_LOG_SLOTS]) {
+        self.set_unified_quest_slots(slots.into());
+    }
+
+    /// A negotiated quest-log view, seated before a VM's world entry or for a bare harness.
+    /// The twenty-slot setter remains the legacy, unextended profile.
+    pub fn set_unified_quest_slots(&mut self, slots: QuestLogSlotsView) {
         self.model_mut().quest_store.slots = slots;
     }
 
@@ -1406,6 +1417,14 @@ fn abandon_items(lua: &Lua, model: &Model) -> Vec<String> {
 /// Register the quest-log globals.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
+
+    // Keldurn deviation: the limit is negotiated per world session, never a wider descriptor.
+    let capacity = lua.create_function(|lua, ()| {
+        let model = lua.app_data_ref::<Model>().expect("model app_data");
+        Ok(quest_live::slots(lua, &model).capacity() as i64)
+    })?;
+    g.set("GetQuestLogCapacity", capacity.clone())?;
+    g.set("BenillaQuestLogCapacity", capacity)?;
 
     // `numEntries` counts header rows, `numQuests` only quests (`QuestLogFrame.lua:108`).
     g.set(
@@ -2064,8 +2083,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             // Held as a player (`0x468460`, typemask `0x10`) and not deactivated (`0x614ea0`, a
             // state the app's despawn never leaves held), then the 20 slots' ids, stride 12
             // (`0x4dfebd`-`0x4dfed7`); a non-player's window is all zero.
+            let extra = unit.guid != 0
+                && super::unit::view(lua, &model, "player")
+                    .is_some_and(|player| player.guid == unit.guid)
+                && quest_live::slots(lua, &model)
+                    .iter()
+                    .skip(QUEST_LOG_SLOTS)
+                    .any(|s| s.quest_id == quest_id);
             Ok(flag(
-                grouped && unit.has_object && unit.quest_log.iter().any(|s| s[0] == quest_id),
+                grouped
+                    && unit.has_object
+                    && (extra || unit.quest_log.iter().any(|s| s[0] == quest_id)),
             ))
         })?,
     )?;
@@ -2785,12 +2813,12 @@ mod tests {
         // The row made while the deadline was ahead, then the deadline as it stands: the timers'
         // read is the one to find it run out.
         s.slots_changed({
-            let mut slots = s.model_ref().quest_store.slots;
+            let mut slots = s.model_ref().quest_store.slots.stock();
             slots[0].timer = 2000;
             slots
         });
         s.take_quest_giver_refreshes();
-        let mut slots = s.model_ref().quest_store.slots;
+        let mut slots = s.model_ref().quest_store.slots.stock();
         slots[0].timer = 1000;
         s.set_quest_slots(slots);
         s.run("ERR_QUEST_FAILED_S = \"%s failed.\"").unwrap();
@@ -2825,7 +2853,7 @@ mod tests {
         hunt.objectives[0] = kill(40, 3);
         let mut done = expired(hunt.clone(), 3);
         heard::listen(&done, &["QUEST_LOG_UPDATE"], None);
-        let slots = done.model_ref().quest_store.slots;
+        let slots = done.model_ref().quest_store.slots.stock();
         done.set_quest_slots(slots);
         done.quest_log_changed();
         assert_eq!(heard::take(&done).len(), 1, "the rebuild's own");
@@ -2837,7 +2865,7 @@ mod tests {
 
         let mut s = expired(hunt, 0);
         heard::listen(&s, &["QUEST_LOG_UPDATE"], None);
-        let mut slots = s.model_ref().quest_store.slots;
+        let mut slots = s.model_ref().quest_store.slots.stock();
         s.set_quest_slots(slots);
         s.quest_log_changed();
         assert!(s.quest_log_latched(50), "latched as its row was made");
@@ -2969,7 +2997,7 @@ mod tests {
 
         let mut s = timed(1000);
         s.set_local_unix_time(1200.0);
-        let slots = s.model_ref().quest_store.slots;
+        let slots = s.model_ref().quest_store.slots.stock();
         s.set_quest_slots(slots);
         s.quest_log_changed();
         assert!(
@@ -2989,7 +3017,7 @@ mod tests {
         assert!(s
             .eval::<bool>("return GetQuestIndexForTimer(1) == nil")
             .unwrap());
-        let mut slots = s.model_ref().quest_store.slots;
+        let mut slots = s.model_ref().quest_store.slots.stock();
         slots[0].timer = 1000;
         s.set_quest_slots(slots);
         heard::listen(&s, &["QUEST_LOG_UPDATE"], None);
@@ -3019,7 +3047,7 @@ mod tests {
                 .unwrap(),
             "no row holds the selection, so no latch is read"
         );
-        let mut slots = s.model_ref().quest_store.slots;
+        let mut slots = s.model_ref().quest_store.slots.stock();
         slots[0].state = SLOT_FAILED;
         s.set_quest_slots(slots);
         assert!(s
