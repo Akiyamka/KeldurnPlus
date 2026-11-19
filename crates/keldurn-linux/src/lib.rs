@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod cli;
 pub mod data;
+pub mod finder;
 pub mod session;
 pub mod transport;
 
