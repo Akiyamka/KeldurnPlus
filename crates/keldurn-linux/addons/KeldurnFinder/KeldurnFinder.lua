@@ -1,0 +1,208 @@
+-- Original desktop UI. Every gameplay action is a request to the server.
+local selected, roleMask, offset = {}, 4, 0
+local snapshot, elapsed = {}, 0
+local frame = CreateFrame("Frame", "KeldurnFinderFrame", UIParent)
+frame:SetWidth(520); frame:SetHeight(550)
+frame:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+frame:SetFrameStrata("DIALOG"); frame:EnableMouse(true); frame:SetMovable(true)
+frame:RegisterForDrag("LeftButton")
+frame:SetScript("OnDragStart", function() this:StartMoving() end)
+frame:SetScript("OnDragStop", function() this:StopMovingOrSizing() end)
+frame:SetBackdrop({bgFile="Interface\\DialogFrame\\UI-DialogBox-Background",
+    edgeFile="Interface\\DialogFrame\\UI-DialogBox-Border", tile=true, tileSize=32,
+    edgeSize=32, insets={left=11,right=12,top=12,bottom=11}})
+frame:Hide()
+table.insert(UISpecialFrames, "KeldurnFinderFrame")
+
+local function label(parent, x, y, width, height)
+    local text = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    text:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
+    text:SetWidth(width); text:SetHeight(height); text:SetJustifyH("LEFT")
+    return text
+end
+local function button(parent, text, x, y, width, click)
+    local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    b:SetWidth(width); b:SetHeight(24); b:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
+    b:SetText(text); b:SetScript("OnClick", click)
+    return b
+end
+local title = label(frame, 24, -20, 440, 22)
+title:SetText("Keldurn — Dungeon finder")
+button(frame, "X", 466, -18, 30, function() frame:Hide() end)
+local status = label(frame, 24, -58, 472, 46)
+local notice = label(frame, 24, -410, 472, 50)
+local localNotice, localNoticeUntil
+local function showLocal(text)
+    localNotice=text; localNoticeUntil=GetTime()+4
+    notice:SetText(text)
+end
+local function request(action, args)
+    if not KeldurnFinderAction then showLocal("Finder is unavailable."); return end
+    local ok, reason = KeldurnFinderAction(action, args)
+    if not ok then showLocal(reason or "Request refused.") else localNotice=nil end
+end
+local function has(mask, bit) return math.mod(math.floor((mask or 0) / bit), 2) == 1 end
+local roles = {}
+for i, name in ipairs({"Tank", "Healer", "Damage"}) do
+    local bit = ({1, 2, 4})[i]
+    local b = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
+    b:SetWidth(24); b:SetHeight(24); b:SetPoint("TOPLEFT", frame, "TOPLEFT", 24 + (i-1)*150, -108)
+    label(frame, 52 + (i-1)*150, -108, 110, 24):SetText(name)
+    b:SetScript("OnClick", function()
+        if has(roleMask, bit) then roleMask=roleMask-bit else roleMask=roleMask+bit end
+    end)
+    roles[i] = {button=b, bit=bit}
+end
+label(frame, 24, -142, 430, 22):SetText("Choose up to three dungeons (or Random).")
+local rows = {}
+for i=1,8 do
+    local b = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
+    b:SetWidth(24); b:SetHeight(24); b:SetPoint("TOPLEFT", frame, "TOPLEFT", 24, -168-(i-1)*27)
+    local text = label(frame, 53, -168-(i-1)*27, 414, 24)
+    local row = {button=b, text=text}
+    b:SetScript("OnClick", function()
+        local id = row.id
+        if not id then return end
+        if selected[id] then selected[id]=nil; return end
+        local count=0
+        for _ in pairs(selected) do count=count+1 end
+        if count >= 3 then showLocal("Select at most three dungeons."); this:SetChecked(false); return end
+        if snapshot.in_group then
+            if id == 0 then showLocal("Choose a specific party dungeon."); this:SetChecked(false); return end
+            selected={}
+        elseif id == 0 then selected={} else selected[0]=nil end
+        selected[id]=true
+    end)
+    rows[i]=row
+end
+button(frame, "Previous", 24, -384, 96, function() offset=math.max(0, offset-8) end)
+button(frame, "Next", 128, -384, 96, function()
+    if offset+8 < table.getn(snapshot.catalog or {}) then offset=offset+8 end
+end)
+local queue = button(frame, "Join queue", 24, -464, 112, function()
+    local ids={}
+    for id in pairs(selected) do table.insert(ids,id) end
+    table.sort(ids)
+    if snapshot.in_group then
+        if table.getn(ids) ~= 1 then showLocal("Choose one party dungeon."); return end
+        local tank=has(roleMask,1) and 1 or 0
+        local healer=has(roleMask,2) and 1 or 0
+        local damage=has(roleMask,4) and math.min(3,math.max(0,5-(snapshot.party_members or 1)-tank-healer)) or 0
+        request("find_more",{dungeon=ids[1],tank=tank,healer=healer,damage=damage})
+    else request("join", {roles=roleMask, dungeons=ids}) end
+end)
+local leave = button(frame, "Leave queue", 144, -464, 112, function() request("leave") end)
+local enter = button(frame, "Enter dungeon", 264, -464, 112, function() request("enter") end)
+local back = button(frame, "Return", 384, -464, 112, function() request("return") end)
+frame.queue=queue; frame.leave=leave; frame.enter=enter; frame.back=back
+frame.status=status; frame.notice=notice; frame.rows=rows
+frame.roles=roles
+local destination=button(frame,"Set party dungeon",24,-510,180,function()
+    local id,count=nil,0
+    for selectedId in pairs(selected) do id=selectedId; count=count+1 end
+    if count ~= 1 then showLocal("Choose one party dungeon."); return end
+    request("destination",{dungeon=id})
+end)
+frame.destination=destination
+
+local proposal = CreateFrame("Frame", "KeldurnFinderProposal", UIParent)
+proposal:SetWidth(380); proposal:SetHeight(180)
+proposal:SetPoint("CENTER", UIParent, "CENTER", 0, 120)
+proposal:SetFrameStrata("FULLSCREEN_DIALOG"); proposal:EnableMouse(true)
+proposal:SetBackdrop({bgFile="Interface\\DialogFrame\\UI-DialogBox-Background",
+    edgeFile="Interface\\DialogFrame\\UI-DialogBox-Border",tile=true,tileSize=32,edgeSize=32,
+    insets={left=11,right=12,top=12,bottom=11}})
+proposal:Hide()
+local proposalText = label(proposal, 24, -22, 332, 88)
+local accept = button(proposal, "Accept", 24, -132, 156, function()
+    if snapshot.proposal then request("answer", {id=snapshot.proposal.id, accept=true}) end
+end)
+local decline = button(proposal, "Decline", 200, -132, 156, function()
+    if snapshot.proposal then request("answer", {id=snapshot.proposal.id, accept=false}) end
+end)
+proposal.accept=accept; proposal.decline=decline; proposal.text=proposalText
+local function enabled(b, yes) if yes then b:Enable() else b:Disable() end end
+local function name(id)
+    for _, entry in ipairs(snapshot.catalog or {}) do
+        if entry.id == id then return entry.name or tostring(id) end
+    end
+    return "Dungeon "..tostring(id or "?")
+end
+local function refresh()
+    if KeldurnFinderSnapshot then snapshot=KeldurnFinderSnapshot() or {} else snapshot={} end
+    local ready=snapshot.available
+    if ready then
+        local offered={}
+        for _,entry in ipairs(snapshot.catalog or {}) do
+            if entry.eligible and (not snapshot.in_group or entry.id ~= 0) then offered[entry.id]=true end
+        end
+        for id in pairs(selected) do if not offered[id] then selected[id]=nil end end
+    end
+    status:SetText(snapshot.status_text or (ready and "Ready" or "Waiting for the server's dungeon finder."))
+    for _, role in ipairs(roles) do
+        role.button:SetChecked(has(snapshot.queued and snapshot.queue_roles or roleMask,role.bit))
+        enabled(role.button,ready and not snapshot.queued and has(snapshot.in_group and 7 or (snapshot.roles_allowed or 0),role.bit))
+    end
+    local catalog=snapshot.catalog or {}
+    if offset >= table.getn(catalog) then offset=0 end
+    for i,row in ipairs(rows) do
+        local entry=catalog[offset+i]
+        row.id=entry and entry.id
+        if entry then
+            row.button:Show(); row.text:Show()
+            local checked=selected[entry.id]
+            if snapshot.queued then
+                checked=false
+                for _, id in ipairs(snapshot.queued_dungeons or {}) do if id == entry.id then checked=true end end
+            end
+            row.button:SetChecked(checked and true or false)
+            enabled(row.button,ready and entry.eligible and not snapshot.queued)
+            local levels=entry.id == 0 and "" or ("  "..(entry.min_level or 0).."–"..(entry.max_level or 0))
+            row.text:SetText((entry.name or tostring(entry.id))..levels.."\n"..(entry.queue_text or ""))
+            row.text:SetTextColor(entry.eligible and 1 or .5, entry.eligible and 1 or .5, entry.eligible and 1 or .5)
+        else row.button:Hide(); row.text:Hide() end
+    end
+    enabled(queue,ready and not snapshot.busy and not snapshot.queued and not snapshot.proposal)
+    enabled(leave,ready and not snapshot.busy and snapshot.queued)
+    enabled(enter,ready and not snapshot.busy and snapshot.can_enter)
+    enabled(back,ready and not snapshot.busy and snapshot.can_return)
+    queue:SetText(snapshot.in_group and "Find more" or "Join queue")
+    enabled(queue,ready and not snapshot.busy and not snapshot.queue_locked and not snapshot.queued and not snapshot.proposal and not snapshot.raid and (not snapshot.in_group or snapshot.leader))
+    if snapshot.in_group then destination:Show() else destination:Hide() end
+    enabled(destination,ready and not snapshot.busy and snapshot.leader and not snapshot.queued)
+    if localNotice and GetTime() > localNoticeUntil then localNotice=nil end
+    notice:SetText(localNotice or snapshot.notice or "")
+    local p=snapshot.proposal
+    if ready and p then
+        proposalText:SetText("Group found: "..name(p.dungeon).."\nRole: "..(p.role_text or tostring(p.role))..
+            "\nConfirm within "..(p.seconds or 0).." seconds.")
+        enabled(accept,not p.answered); enabled(decline,not p.answered)
+        proposal:Show()
+    else proposal:Hide() end
+    if snapshot.completion and not snapshot.notice and not localNotice then
+        local c=snapshot.completion
+        notice:SetText("Completed: "..name(c.dungeon).."\nBags: "..(c.bags or 0).." · Insignias: "..(c.insignias or 0))
+    end
+end
+local launcher=button(UIParent,"Dungeons",-140,-210,112,function()
+    if frame:IsShown() then frame:Hide() else frame:Show(); refresh() end
+end)
+launcher:ClearAllPoints(); launcher:SetPoint("TOPRIGHT",UIParent,"TOPRIGHT",-24,-210)
+local ticker=CreateFrame("Frame")
+local countElapsed=0
+frame:SetScript("OnShow",function()
+    countElapsed=0
+    if snapshot.available then request("counts") end
+end)
+ticker:SetScript("OnUpdate",function()
+    elapsed=elapsed+arg1
+    if frame:IsShown() and snapshot.available then
+        countElapsed=countElapsed+arg1
+        if countElapsed >= 10 then countElapsed=0; request("counts") end
+    end
+    if elapsed >= .25 then elapsed=0; refresh() end
+end)
+SLASH_KELDURNFINDER1="/kfinder"
+SlashCmdList["KELDURNFINDER"]=function()
+    if frame:IsShown() then frame:Hide() else frame:Show(); refresh() end
+end

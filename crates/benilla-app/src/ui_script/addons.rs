@@ -1126,6 +1126,53 @@ mod tests {
             .unwrap()
     }
 
+    /// Exercise the owned files through actual discovery, TOC/version/enable checks and startup
+    /// walk. No account, renderer or original-install write is involved.
+    #[test]
+    fn keldurn_finder_autoloads_from_its_toc_in_fresh_local_state() {
+        let _lock = crate::local_state::test_env::ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _capture = crate::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let (home, _home) = hermetic_root("keldurn-owned-finder");
+        write_addon(
+            &home,
+            "KeldurnFinder",
+            include_str!("../../../keldurn-linux/addons/KeldurnFinder/KeldurnFinder.toc"),
+            &[(
+                "KeldurnFinder.lua",
+                include_str!("../../../keldurn-linux/addons/KeldurnFinder/KeldurnFinder.lua"),
+            )],
+        );
+        let found = discover_in(&home.join("AddOns"));
+        let addon = found
+            .iter()
+            .find(|a| a.name == "KeldurnFinder")
+            .expect("owned TOC was discovered");
+        assert!(addon.toc.default_state());
+        assert!(!addon.toc.load_on_demand());
+        let mut script = UiScript::new().unwrap();
+        script.run("UISpecialFrames={}; SlashCmdList={}").unwrap();
+        let fixture=benilla_ui::framexml::parse(r#"<Ui>
+            <Font name="GameFontHighlight" font="Fonts\FRIZQT__.TTF" virtual="true"><FontHeight><AbsValue val="12"/></FontHeight></Font>
+            <Button name="UIPanelButtonTemplate" virtual="true"><NormalFont inherits="GameFontHighlight"/></Button>
+            <CheckButton name="UICheckButtonTemplate" virtual="true"/>
+        </Ui>"#).unwrap();
+        assert!(benilla_ui::loader::load(&script, &fixture, &|_| None)
+            .errors
+            .is_empty());
+        let failures = load_third_party(&mut script, None, &[], true);
+        assert!(failures.is_empty(), "{failures:?}");
+        assert!(is_loaded(&script, "KeldurnFinder"));
+        assert!(script.eval::<bool>("local _,_,_,enabled,loadable=GetAddOnInfo('KeldurnFinder'); return enabled==1 and loadable==1 and SLASH_KELDURNFINDER1=='/kfinder' and type(SlashCmdList.KELDURNFINDER)=='function'").unwrap());
+        script.run("SlashCmdList.KELDURNFINDER()").unwrap();
+        assert!(script
+            .eval::<bool>("return KeldurnFinderFrame:IsShown()")
+            .unwrap());
+        assert!(script.errors().is_empty(), "{:?}", script.errors());
+        std::fs::remove_dir_all(home.parent().unwrap()).unwrap();
+    }
+
     /// Build an addon over a temp AddOns root, so the walk can be tested without an install.
     fn dir_addon(root: &Path, name: &str, toc: &str) -> Addon {
         let folder = root.join(name);

@@ -2030,11 +2030,12 @@ fn water_quality_writes_numeric_tiers_with_localised_labels() {
         let mut s = harness_on(s);
         s.run("ShowUIPanel(BenillaOptionsFrame) BenillaOptionsFrameCategoryListRowAdvancedGraphics:Click()").unwrap();
         // MONKEY (volumetric fog): account for the atmosphere row after water.
-        // MONKEY (integration): Graphics Preset + Render Distance lead the page, then every programme row (sky, post, dither, fog, wet, wind, ao, lamp fog, window split, zone skyboxes): 33.
+        // The intended Everwood page has 37 rows, including the later post, wind-strength,
+        // volumetric-light and moonlight controls. Water and lava retain their positions.
         assert_eq!(
             s.eval::<usize>("return table.getn(BENILLA_OPTIONS_PAGE_ROWS.AdvancedGraphics)")
                 .unwrap(),
-            33
+            37
         );
         assert_eq!(
             s.eval::<String>("return BENILLA_OPTIONS_PAGE_ROWS.AdvancedGraphics[4]")
@@ -2051,7 +2052,7 @@ fn water_quality_writes_numeric_tiers_with_localised_labels() {
                 "return {ADVGFX}RowWaterQualityDropdownText:GetText()"
             ))
             .unwrap(),
-            labels[1]
+            labels[2]
         );
         assert_eq!(
             s.eval::<String>(&format!("return {ADVGFX}RowLavaGlowLabel:GetText()"))
@@ -3059,6 +3060,26 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
         // Render Scale and Enable Sound in Background have no 1.12 setting, Display Mode's
         // string describes a checkbox, and `OPTION_TOOLTIP_GAMMA` cites art this page lacks.
         const BENILLA_OWNED: &[(&str, &str)] = &[
+            ("BENILLA_TOOLTIP_BLOOM", "AdvancedGraphicsRowBloom"),
+            ("BENILLA_TOOLTIP_SUN_SHAFTS", "AdvancedGraphicsRowSunShafts"),
+            (
+                "BENILLA_TOOLTIP_COLOR_GRADING",
+                "AdvancedGraphicsRowColorGrading",
+            ),
+            ("BENILLA_TOOLTIP_SKY_DITHER", "AdvancedGraphicsRowSkyDither"),
+            ("BENILLA_TOOLTIP_FOG_MODEL", "AdvancedGraphicsRowFogModel"),
+            (
+                "BENILLA_TOOLTIP_RAIN_SURFACES",
+                "AdvancedGraphicsRowRainSurfaces",
+            ),
+            (
+                "BENILLA_TOOLTIP_FOLIAGE_WIND",
+                "AdvancedGraphicsRowFoliageWind",
+            ),
+            (
+                "BENILLA_TOOLTIP_FOLIAGE_WIND_STRENGTH",
+                "AdvancedGraphicsRowFoliageWindStrength",
+            ),
             // MONKEY (volumetric fog): the row owns a translated tooltip too.
             (
                 "BENILLA_TOOLTIP_VOLUMETRIC_FOG",
@@ -3186,7 +3207,24 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
         if let Some((_, want_row)) = BENILLA_OWNED.iter().find(|(k, _)| *k == key) {
             assert_eq!(row, *want_row, "{row}: not this row's string");
             let text: String = s.eval(&format!("return {key}")).unwrap();
-            assert!(!text.is_empty(), "{row}: {key} resolves to nothing");
+            assert!(
+                !text.is_empty() && text != "PLACE_HOLDER",
+                "{row}: {key} resolves to nothing"
+            );
+            if row.starts_with("AdvancedGraphics") {
+                let field = key.strip_prefix("BENILLA_TOOLTIP_").unwrap();
+                for locale in ["enUS", "ruRU"] {
+                    let text: String = s
+                        .eval(&format!(
+                            "return BENILLA_ADVGFX_STRINGS.{locale}.tips.{field}"
+                        ))
+                        .unwrap();
+                    assert!(
+                        !text.is_empty() && text != "PLACE_HOLDER",
+                        "{row}: {locale} {key} has no authored description"
+                    );
+                }
+            }
             checked += 1;
             continue;
         }
@@ -3205,11 +3243,9 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
         );
         checked += 1;
     }
-    // 84 rows less the three untipped below; four of the 81 carry a `BENILLA_` key, and a dropdown
-    // row is checked on the key it wears at rest.
-    // MONKEY (graphics programme): the Advanced Graphics page's tipped rows (lighting, water,
-    // lava, fog, daylight, Graphics Preset, Render Distance, ...) add 20. Upstream 81 -> 101.
-    assert_eq!(checked, 101, "every tipped row carries a live key");
+    // The current nine pages contain 121 rows; the three untipped ones are pinned below.
+    // Every one of the 118 others is checked against its exact owned key or real stock text.
+    assert_eq!(checked, 118, "every tipped row carries a live key");
     assert_eq!(
         untipped,
         vec![
@@ -3308,9 +3344,8 @@ fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
             s.errors()
         );
     }
-    // Every tipped row: the same 81 the key census counts.
-    // MONKEY (graphics programme): the Advanced Graphics page's described rows add 19. 81 -> 100.
-    assert_eq!(raised, 100, "every row but Auto Loot raises a description");
+    // The same 118 tipped rows the key census checks, each through the real hover path above.
+    assert_eq!(raised, 118, "every tipped row raises its own description");
 }
 
 /// 1.12's AdvancedOptionsCombatText box as saved-global rows: a click writes the global, never a

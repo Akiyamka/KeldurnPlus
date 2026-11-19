@@ -138,6 +138,13 @@ fn update_ticket_args(ticket: Option<&benilla_protocol::messages::GmTicket>) -> 
     let Some(t) = ticket else {
         return no_ticket_args();
     };
+    // IEEE negative-nonzero values through -infinity, excluding -0 and either sign of NaN.
+    // A float comparison here was optimized into a clamp that changed -0 to +0.
+    let age = if (0x8000_0001..=0xff80_0000).contains(&t.ticket_age.to_bits()) {
+        0.0
+    } else {
+        t.ticket_age
+    };
     vec![
         ScriptValue::Int(i64::from(t.category)),
         ScriptValue::Str(t.text.clone()),
@@ -145,11 +152,7 @@ fn update_ticket_args(ticket: Option<&benilla_protocol::messages::GmTicket>) -> 
         // `fcomp` against 0.0, then `jp` over the store); it is `ticket_age`, which the window
         // subtracts from the wait estimate. The other two stay signed: a negative is the server's
         // "unknown", shown as `GM_TICKET_UNAVAILABLE` (`HelpFrame.lua:442`).
-        ScriptValue::Number(f64::from(if t.ticket_age < 0.0 {
-            0.0
-        } else {
-            t.ticket_age
-        })),
+        ScriptValue::Number(f64::from(age)),
         ScriptValue::Number(f64::from(t.oldest_ticket_age)),
         ScriptValue::Number(f64::from(t.update_time)),
         ScriptValue::Int(i64::from(t.assigned_to_gm)),
@@ -669,6 +672,15 @@ mod tests {
         assert!(age(f32::NAN).is_nan());
         assert_eq!(age(-0.0).to_bits(), (-0.0f64).to_bits());
         assert_eq!(age(2.0), 2.0);
+        assert_eq!(age(f32::NEG_INFINITY).to_bits(), 0.0f64.to_bits());
+        assert_eq!(age(f32::from_bits(0x8000_0001)).to_bits(), 0.0f64.to_bits());
+        assert_eq!(age(0.0).to_bits(), 0.0f64.to_bits());
+        assert_eq!(age(f32::INFINITY), f64::INFINITY);
+        for bits in [0x7fc1_2345, 0xffc1_2345] {
+            let result = age(f32::from_bits(bits));
+            assert!(result.is_nan());
+            assert_eq!(result.is_sign_negative(), bits >> 31 != 0);
+        }
     }
 
     /// The window's `arg4 < 0 or arg5 < 0` test shows "unavailable".

@@ -9,7 +9,14 @@ use std::collections::HashSet;
 use super::common::script;
 
 /// Globals the engine exposes that 1.12 does not, each with its reason. The list is exact.
-const BEYOND_1_12: &[&str] = &[];
+const BEYOND_1_12: &[&str] = &[
+    // Keldurn fork: our owned desktop addon reads negotiated snapshots and submits typed intents.
+    "KeldurnFinderSnapshot",
+    "KeldurnFinderAction",
+    // Keldurn fork: negotiated quest capacity20..40, with the exact native alias; stock fields stay20.
+    "GetQuestLogCapacity",
+    "BenillaQuestLogCapacity",
+];
 
 /// `reference/lua_globals.tsv`'s names.
 fn reference() -> HashSet<String> {

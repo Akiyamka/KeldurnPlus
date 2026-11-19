@@ -234,3 +234,45 @@ fn keldurn_live_view_prefers_negotiation_and_falls_back_to_the_legacy_twenty_slo
         );
     });
 }
+
+#[test]
+fn keldurn_abandon_never_uses_a_hidden_or_replaced_cached_extra_row() {
+    let mut s = log(40);
+    s.keep_calls();
+    s.run("SelectQuestLogEntry(41); SetAbandonQuest()").unwrap();
+    let mut slots = view(40);
+    slots[0].quest_id = 99999; // A missing template keeps subsequent rebuilds pending.
+    s.set_unified_quest_slots(slots);
+    s.quest_log_changed();
+    assert!(s.model_ref().quest_store.pending > 0);
+    s.set_unified_quest_slots(
+        QuestLogSlotsView::extended(slots.stock(), std::array::from_fn(|i| slots[20 + i]), 20)
+            .unwrap(),
+    );
+    s.quest_log_changed();
+    s.run("AbandonQuest()").unwrap();
+    assert!(
+        s.take_quest_calls().is_empty(),
+        "capacity shrink hides the marked slot"
+    );
+    assert_eq!(
+        s.eval::<String>("return GetAbandonQuestName()").unwrap(),
+        "Quest 40"
+    );
+    slots[39].quest_id = 100000;
+    s.set_unified_quest_slots(slots);
+    s.quest_log_changed();
+    s.run("AbandonQuest()").unwrap();
+    assert!(
+        s.take_quest_calls().is_empty(),
+        "cached slot now belongs to another quest"
+    );
+    slots[39].quest_id = 1039;
+    s.set_unified_quest_slots(slots);
+    s.run("AbandonQuest()").unwrap();
+    assert_eq!(
+        s.take_quest_calls(),
+        [QuestCall::Abandon(39)],
+        "a miss retained the mark for a safe retry"
+    );
+}

@@ -162,6 +162,9 @@ pub(crate) struct Cvars {
     /// A change since the last save; `last_change` drives the one-quiet-second debounce.
     dirty: bool,
     last_change: Option<Instant>,
+    /// An unreadable or malformed config is recovery material. Changes still apply for this
+    /// session, but saving stays disabled until the file is repaired and the client restarts.
+    preserve_bad_config: bool,
     /// Lines the rows' checks and change callbacks printed to the console (`0x63cb50`), which go to the
     /// log, as the reference's go to a console screen nobody has open.
     console: Vec<String>,
@@ -198,6 +201,7 @@ impl Cvars {
             outbox: Vec::new(),
             dirty: false,
             last_change: None,
+            preserve_bad_config: false,
             console: Vec::new(),
             lua_created: 0,
             read_only: HashSet::new(),
@@ -324,6 +328,9 @@ impl Cvars {
     }
 
     fn touch(&mut self) {
+        if self.preserve_bad_config {
+            return;
+        }
         self.dirty = true;
         self.last_change = Some(Instant::now());
     }
@@ -890,8 +897,8 @@ impl Cvars {
     /// record `GetSavedAccountName` reads, `0x46cdd0`) when `config.toml` holds none: its value and
     /// reset text, trimmed as the old reader trimmed it. The file goes only after the next save
     /// succeeds ([`write_config`]), so a crash or a failed write leaves it for the next launch.
-    /// Beside a malformed `config.toml` (`can_save` false) the name only shows: nothing is
-    /// dirtied, so nothing saves over that file until a change, and the old file stays.
+    /// Beside a malformed `config.toml` (`can_save` false) the name only shows: the session
+    /// preserves both files, including after later changes to the runtime settings.
     fn adopt_legacy_account(
         &mut self,
         path: Option<std::path::PathBuf>,
@@ -1428,6 +1435,7 @@ fn load_config(world: &mut World) {
     };
     let events = {
         let mut cvars = world.resource_mut::<Cvars>();
+        cvars.preserve_bad_config = matches!(stored_kind, StoredKind::Bad);
         for (name, value) in session {
             cvars.own_for_session(name, value.as_deref());
         }
@@ -1446,9 +1454,9 @@ fn load_config(world: &mut World) {
         match stored {
             StoredConfig::Absent => {} // no file, capture without a fixture, or no install
             StoredConfig::Bad(msg) => {
-                // A malformed file is kept: nothing loads, and nothing saves over it until a
-                // change.
+                // Runtime changes remain usable, but cannot overwrite this recovery material.
                 warn!("{msg}");
+                warn!("config: settings changes will not be saved until the file is repaired and the client restarts");
             }
             StoredConfig::Table(table) => {
                 cvars.load_file(table);
@@ -1702,6 +1710,10 @@ fn save_config_on_exit(mut cvars: ResMut<Cvars>) {
 /// Rewrite `config.toml` atomically from the registry, so a session with no VM saves what it
 /// changed.
 fn write_config(cvars: &mut Cvars) {
+    if cvars.preserve_bad_config {
+        cvars.dirty = false;
+        return;
+    }
     let Some(path) = crate::local_state::config_path() else {
         cvars.dirty = false; // hermetic/session-only: nothing to write, stop retrying
         return;
@@ -3924,6 +3936,82 @@ mod tests {
             "nothing saves over the malformed file"
         );
         assert!(old.exists());
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// A bad file must survive the derived preset labels, real runtime writes, and every save
+    /// entry point. Repairing it and restarting restores ordinary saving and account migration.
+    #[test]
+    fn a_malformed_config_survives_runtime_changes_and_all_save_paths() {
+        let env = CvarEnv::hold();
+        let tmp = std::env::temp_dir().join(format!("benilla-cvar-bad-{}", std::process::id()));
+        std::fs::remove_dir_all(&tmp).ok();
+        std::fs::create_dir_all(&tmp).unwrap();
+        let _h = EnvGuard::set("BENILLA_HOME", tmp.to_str().unwrap());
+        let config = tmp.join("config.toml");
+        let account = tmp.join("account");
+        let bad_bytes = b"not [ toml\r\n# preserve these bytes\n";
+        let account_bytes = b"  PLAYER\n";
+        std::fs::write(&config, bad_bytes).unwrap();
+        std::fs::write(&account, account_bytes).unwrap();
+
+        let mut app = cvar_app_in(&env);
+        app.update(); // Includes both derived label sync passes.
+        assert_eq!(res::<Cvars>(&app).get("accountName"), Some("PLAYER"));
+        assert!(!res::<Cvars>(&app).dirty);
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run("SetCVar('MusicVolume', 0.75)")
+            .unwrap();
+        app.update();
+        assert_eq!(res::<Cvars>(&app).get("MusicVolume"), Some("0.75"));
+        app.world_mut().resource_mut::<Cvars>().last_change =
+            Instant::now().checked_sub(SAVE_QUIET * 2);
+        app.update(); // The real quiet-save system gets a turn.
+        app.world_mut().resource_mut::<Cvars>().save();
+        assert_eq!(std::fs::read(&config).unwrap(), bad_bytes);
+        assert_eq!(std::fs::read(&account).unwrap(), account_bytes);
+
+        // The actual writer must also refuse a save if another caller has left dirty state.
+        // `touch` alone is not the boundary that protects the file.
+        {
+            let mut cvars = app.world_mut().resource_mut::<Cvars>();
+            cvars.dirty = true;
+            cvars.save();
+            assert!(!cvars.dirty);
+            cvars.dirty = true;
+        }
+        use bevy::ecs::system::RunSystemOnce;
+        app.world_mut()
+            .run_system_once(save_config_on_exit)
+            .unwrap();
+        assert_eq!(std::fs::read(&config).unwrap(), bad_bytes);
+        assert_eq!(std::fs::read(&account).unwrap(), account_bytes);
+        drop(app);
+
+        std::fs::write(&config, "[cvars]\nMusicVolume = '0.5'\n").unwrap();
+        let mut repaired = cvar_app_in(&env);
+        repaired.update();
+        assert_eq!(res::<Cvars>(&repaired).get("MusicVolume"), Some("0.5"));
+        {
+            let mut cvars = repaired.world_mut().resource_mut::<Cvars>();
+            cvars.set("MusicVolume", "0.25");
+            cvars.save();
+        }
+        let saved = std::fs::read_to_string(&config).unwrap();
+        let saved: LocalConfig = toml::from_str(&saved).unwrap();
+        assert_eq!(
+            saved.cvars.get("MusicVolume").map(String::as_str),
+            Some("0.25")
+        );
+        assert_eq!(
+            saved.cvars.get("accountName").map(String::as_str),
+            Some("PLAYER")
+        );
+        assert!(
+            !account.exists(),
+            "a healthy save completes the deferred migration"
+        );
         std::fs::remove_dir_all(&tmp).ok();
     }
 

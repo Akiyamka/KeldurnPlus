@@ -29,8 +29,10 @@ use crate::query_cache::{Ask, QueryCache};
 use crate::ui_action::Spells;
 use crate::ui_script::UiFeed;
 
+mod extra;
 mod live;
 
+pub(crate) use extra::{unified_slots, ExtraQuestLog};
 pub(crate) use live::QuestLogLive;
 pub(crate) use net::{on_item_bought, ItemBook};
 
@@ -222,6 +224,8 @@ pub(crate) enum QuestEvent {
     /// A creature or GameObject record the leaderboard waited on landed: its callback's
     /// `QUEST_LOG_UPDATE` (`0x4e07ea`, `0x4e081a`).
     Named,
+    /// A Keldurn overlay changed without writing the stock descriptor window.
+    ExtraChanged,
 }
 
 /// What `0x5dd060` makes of one log quest for an added item.
@@ -346,7 +350,7 @@ pub(crate) fn seed_quest_log(world: &World, script: &mut UiScript) {
 
 /// The quest log's packet handlers.
 mod net {
-    use benilla_protocol::messages::{quest_slot_state, QuestTemplate, PLAYER_QUEST_LOG_SLOTS};
+    use benilla_protocol::messages::{quest_slot_state, QuestTemplate};
     use benilla_protocol::{ObjectFields, SessionEvent, SessionEventKind};
     use benilla_ui::script::UiScript;
     use bevy::ecs::system::SystemParam;
@@ -382,15 +386,25 @@ mod net {
     /// What an added item's toast reads off the player: the bags and the item cache.
     #[derive(SystemParam)]
     pub(crate) struct ItemBook<'w, 's> {
-        self_q: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
+        self_q: Query<
+            'w,
+            's,
+            (&'static ObjectStore, Option<&'static crate::net::Guid>),
+            With<SelfPlayer>,
+        >,
         objects: Objects<'w, 's>,
         items: Res<'w, Items>,
         commands: Res<'w, NetCommands>,
+        extra: Option<Res<'w, super::ExtraQuestLog>>,
     }
 
     impl ItemBook<'_, '_> {
         fn store(&self) -> Option<&ObjectFields> {
-            self.self_q.iter().next().map(|s| &s.0)
+            self.self_q.iter().next().map(|(s, _)| &s.0)
+        }
+
+        fn actor(&self) -> Option<u64> {
+            self.self_q.iter().next()?.1.map(|guid| guid.0)
         }
 
         /// `0x622130(inventory, item, 8)`: the banked copies count too.
@@ -426,15 +440,18 @@ mod net {
         let Some(store) = book.store() else {
             return;
         };
-        for slot in 0..PLAYER_QUEST_LOG_SLOTS {
-            let Some(quest_id) = store
-                .player_quest_log(slot)
-                .map(|s| s.quest_id)
-                .filter(|&id| (id as i32) > 0)
-                .filter(|&id| !script.as_ref().is_some_and(|s| s.quest_log_latched(id)))
-            else {
+        let extra = book
+            .actor()
+            .and_then(|guid| book.extra.as_deref()?.for_owner(guid));
+        for slot in super::unified_slots(store, extra).iter() {
+            let quest_id = slot.quest_id;
+            if (quest_id as i32) <= 0
+                || script
+                    .as_ref()
+                    .is_some_and(|s| s.quest_log_latched(quest_id))
+            {
                 continue;
-            };
+            }
             // The packet looks the quest up with a callback on a miss (`0x5e5bcb`).
             let Some(template) = quest_log.template(quest_id, Ask::Event(&book.commands)) else {
                 if !quest_log.template_answered_unknown(quest_id) {
@@ -507,11 +524,16 @@ mod net {
 
     /// Whether the quest is done for the update arms: its row's expiry latch (`0x4df4b0`,
     /// `0x5e5c16`) or its log slot's failed bit (`0x2`, `0x5e5c7b`).
-    fn done(store: Option<&ObjectFields>, script: Option<&UiScript>, quest_id: u32) -> bool {
+    fn done(
+        store: Option<&ObjectFields>,
+        extra: Option<&super::ExtraQuestLog>,
+        script: Option<&UiScript>,
+        quest_id: u32,
+    ) -> bool {
         script.is_some_and(|s| s.quest_log_latched(quest_id))
             || store.is_some_and(|store| {
-                (0..PLAYER_QUEST_LOG_SLOTS)
-                    .filter_map(|slot| store.player_quest_log(slot))
+                super::unified_slots(store, extra)
+                    .iter()
                     .any(|s| s.quest_id == quest_id && s.state & quest_slot_state::FAIL != 0)
             })
     }
@@ -522,11 +544,12 @@ mod net {
     /// (`0x5e5db0`).
     fn on_kill(
         In(ev): In<SessionEvent>,
-        self_q: Query<&ObjectStore, With<SelfPlayer>>,
+        self_q: Query<(&ObjectStore, Option<&crate::net::Guid>), With<SelfPlayer>>,
         names: Res<NameCache>,
         go_templates: Option<Res<crate::go_templates::GameObjectTemplates>>,
         mut quest_log: ResMut<QuestLog>,
         script: Option<NonSend<UiScript>>,
+        extra: Option<Res<super::ExtraQuestLog>>,
     ) {
         let SessionEvent::QuestObjectiveKill {
             quest_id,
@@ -538,7 +561,11 @@ mod net {
             return;
         };
         if done(
-            self_q.iter().next().map(|s| &s.0),
+            self_q.iter().next().map(|(s, _)| &s.0),
+            self_q
+                .iter()
+                .next()
+                .and_then(|(_, guid)| extra.as_deref()?.for_owner(guid?.0)),
             script.as_deref(),
             quest_id,
         ) {
@@ -570,15 +597,20 @@ mod net {
     /// (`0x5e5d44`-`0x5e5d5e`).
     fn on_complete(
         In(ev): In<SessionEvent>,
-        self_q: Query<&ObjectStore, With<SelfPlayer>>,
+        self_q: Query<(&ObjectStore, Option<&crate::net::Guid>), With<SelfPlayer>>,
         mut quest_log: ResMut<QuestLog>,
         script: Option<NonSend<UiScript>>,
+        extra: Option<Res<super::ExtraQuestLog>>,
     ) {
         let SessionEvent::QuestObjectivesComplete { quest_id } = ev else {
             return;
         };
         if done(
-            self_q.iter().next().map(|s| &s.0),
+            self_q.iter().next().map(|(s, _)| &s.0),
+            self_q
+                .iter()
+                .next()
+                .and_then(|(_, guid)| extra.as_deref()?.for_owner(guid?.0)),
             script.as_deref(),
             quest_id,
         ) {
@@ -622,6 +654,7 @@ pub(crate) struct UiQuestLogPlugin;
 impl Plugin for UiQuestLogPlugin {
     fn build(&self, app: &mut App) {
         use crate::lanes::LaneApp;
+        extra::register(app);
         net::register(app);
         app.init_resource::<QuestLog>()
             .init_resource::<crate::item_lane::ItemLane>()
@@ -664,14 +697,15 @@ const MISSING_HEADER: &str = "Missing header! (quest designers)";
 #[cfg(test)]
 pub(crate) fn seat_for_test(world: &mut World, script: &mut UiScript) {
     seed_quest_log(world, script);
+    let extra = world.get_resource::<ExtraQuestLog>().cloned();
     let store = world
         .query_filtered::<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>()
         .iter(world)
         .next()
-        .map(|s| slot_views(&s.0));
+        .map(|s| unified_slots(&s.0, extra.as_ref()));
     script.set_quest_log_player(store.is_some());
     if let Some(slots) = store {
-        script.set_quest_slots(slots);
+        script.set_unified_quest_slots(slots);
     }
 }
 
@@ -856,6 +890,14 @@ fn fire(
         QuestEvent::RankMoved => script.quest_log_faction_rank_changed(),
         QuestEvent::ClockSynced => script.quest_log_clock_synced(),
         QuestEvent::Named => script.fire_event("QUEST_LOG_UPDATE", vec![]),
+        QuestEvent::ExtraChanged => {
+            script.quest_log_changed();
+            script.fire_event(
+                "UNIT_QUEST_LOG_CHANGED",
+                vec![ScriptValue::Str("player".into())],
+            );
+            script.fire_event("UPDATE_LFG_TYPES", vec![]);
+        }
     }
 }
 

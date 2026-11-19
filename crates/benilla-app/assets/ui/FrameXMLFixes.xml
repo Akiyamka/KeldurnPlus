@@ -62,5 +62,42 @@
                 getglobal(this:GetName().."HotKey"):SetText("")
             end
         end
+
+        -- Keldurn's quest capacity belongs to the world session, while stock FrameXML seeds
+        -- its count and timer widgets for twenty. Keep the ordinary repaint functions and
+        -- extend their existing timer template only when a larger capacity is negotiated.
+        if GetQuestLogCapacity and QuestLog_Update then
+            local timerRows = MAX_QUESTS or 20
+            local function refreshQuestCapacity()
+                local capacity = GetQuestLogCapacity()
+                MAX_QUESTLOG_QUESTS = capacity
+                if QuestTimerFrame and capacity > timerRows then
+                    for i = timerRows + 1, capacity do
+                        local row = CreateFrame("Button", "QuestTimer"..i,
+                            QuestTimerFrame, "QuestTimerTemplate")
+                        row:SetID(i)
+                        row:SetPoint("TOP", getglobal("QuestTimer"..(i - 1)), "BOTTOM", 0, 0)
+                        row:Hide()
+                    end
+                    timerRows = capacity
+                end
+                -- Retain the allocated pool on a shrink so the stock hide loop also clears
+                -- timer rows that were visible under the previous capacity.
+                MAX_QUESTS = timerRows
+            end
+            local repaintLog = QuestLog_Update
+            function QuestLog_Update()
+                refreshQuestCapacity()
+                return repaintLog()
+            end
+            if QuestTimerFrame_Update then
+                local repaintTimers = QuestTimerFrame_Update
+                function QuestTimerFrame_Update(...)
+                    refreshQuestCapacity()
+                    return repaintTimers(unpack(arg))
+                end
+            end
+            refreshQuestCapacity()
+        end
     ]]></Script>
 </Ui>

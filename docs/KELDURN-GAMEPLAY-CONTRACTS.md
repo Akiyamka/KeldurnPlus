@@ -54,6 +54,16 @@ Its serializer is `0x144d426f0..0x144d427d6`; `0x144d42a00` sends it on opcode `
 the world-socket path calls it at `0x1406a4890`. No separate quest-log admission toggle was
 found. Channel 3 negotiation does not depend on receiving the LFG catalog.
 
+The native hello is **after `CMSG_PLAYER_LOGIN`**, not a pre-login socket capability.
+In `0x14069f1f0` the successful path sends opcode `0x3d` at `0x1406a0233`, branches via
+`0x1406a0289` to `0x14069face`, sends active mover `0x26a` at `0x14069fb05`, and enters
+the account-data prelude via `0x14069fc6a`. Prelude completion reaches
+`0x1406a474e..0x1406a4839`, then the hello at `0x1406a4890` before the session is split.
+Our IO sends player login before publishing `SessionEvent::Connected`; its first app-side
+commands contain the feature hellos, and subsequent world events follow Connected in FIFO
+order. The app-loop delay is not evidence of a native protocol-order violation. Do not move
+hello ahead of player login based on the hello callsite alone.
+
 ## Channel 3: twenty extra quest slots
 
 **Native:** `0x141705060..0x141705260` accepts exactly these server layouts. Offsets in
@@ -197,6 +207,15 @@ Names are not transmitted in these 13-byte records. Counts 103 are six bytes aft
 solo tank/healer/DPS, then group tank/healer/DPS. Native application
 `0x140ae0803..0x140ae0840` copies record bytes 2..4 to model row `+0x1d..0x1f`, bytes 5..7
 to `+0x20..0x22`; these are the corresponding `GetDungeonInfo` results.
+
+Our name resolver uses the existing `AreaTableCatalog` with a numeric fallback. Identifying
+the native optional resource as that catalog remains an **inference** from its 56-byte keyed
+rows. A read-only check of the active local `AreaTable.dbc` (object SHA-256
+`ac4c33c2ae65d37ab801050adf489ea5286d7dd9f9ebf78e6e5c7120418a3528`, 1081 rows)
+confirmed the expected area/map/name tuples: 2437/389/Ragefire Chasm,
+1581/36/The Deadmines, 718/43/Wailing Caverns, 209/33/Shadowfang Keep,
+796/189/Scarlet Monastery and 2017/329/Stratholme. This validates local name lookup for
+known tuples without claiming a live catalog capture or exact native resource type.
 
 For state 102 let `A` follow its selected IDs. Mandatory remainder is 18 bytes:
 `A+0 waited:u32, +4 destination:u16, +6 need_tank:u8, +7 need_healer:u8,

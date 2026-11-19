@@ -378,18 +378,22 @@ fn quest_objectives_complete(quest_id: u32, quest: &mut QuestGiver) {
 /// latched or its slot failed (`0x5e5c16`-`0x5e5c81`), as read before the timer arm latches the
 /// row (`0x4df550`, `0x5e5cd9`). Nothing shows without a cached template (`0x5e5ca0`).
 fn quest_failed(world: &mut World, quest_id: u32, timed: bool) {
-    use benilla_protocol::messages::{quest_slot_state, PLAYER_QUEST_LOG_SLOTS};
+    use benilla_protocol::messages::quest_slot_state;
     debug!("net: quest {quest_id} failed (timed: {timed})");
     let latched = world
         .get_non_send_resource::<benilla_ui::script::UiScript>()
         .is_some_and(|s| s.quest_log_latched(quest_id));
+    let extra = world
+        .get_resource::<crate::ui_quest_log::ExtraQuestLog>()
+        .cloned();
     let failed = world
-        .query_filtered::<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>()
+        .query_filtered::<(&crate::net::ObjectStore, Option<&crate::net::Guid>), With<crate::net::SelfPlayer>>()
         .iter(world)
         .next()
-        .is_some_and(|store| {
-            (0..PLAYER_QUEST_LOG_SLOTS)
-                .filter_map(|slot| store.0.player_quest_log(slot))
+        .is_some_and(|(store, guid)| {
+            let extra = guid.and_then(|guid| extra.as_ref()?.for_owner(guid.0));
+            crate::ui_quest_log::unified_slots(&store.0, extra)
+                .iter()
                 .any(|s| s.quest_id == quest_id && s.state & quest_slot_state::FAIL != 0)
         });
     // Only the timed arm latches (`0x5e5cd9`), its quest-giver refresh (`0x4df531`) asked inside

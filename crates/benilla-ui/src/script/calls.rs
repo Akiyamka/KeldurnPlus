@@ -27,6 +27,8 @@ use super::{ActionUse, Model, ScriptValue, SelectionRequest, UiScript};
 /// One script call a verb hands the host, in the reference's terms.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScriptCall {
+    /// Fork-owned desktop dungeon finder intent, applied synchronously by the host.
+    KeldurnDungeon(super::keldurn_dungeons::DungeonIntent),
     /// `TargetUnit`, `AssistUnit`, `AssistByName` and `TargetLastEnemy`.
     Select {
         request: SelectionRequest,

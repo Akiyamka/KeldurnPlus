@@ -5,17 +5,31 @@ updates, copies, or converts game assets. Build from the workspace with the prep
 project environment:
 
 ```sh
-bash /path/to/workspace/keldurn-linux/scripts/keldurn-build-env.sh cargo build -p keldurn-linux
+cd /path/to/workspace/keldurn-linux
+bash scripts/keldurn-build-env.sh cargo build --locked --release -p keldurn-linux --jobs 2
 ```
 
-Run the resulting `keldurn-linux` executable with:
+Launch through the same wrapper, choosing a project-local state folder:
 
 ```sh
-keldurn-linux --data /path/to/Keldurn --check-data
-keldurn-linux --data /path/to/Keldurn --check-data --verify-hashes
-keldurn-linux --data /path/to/Keldurn --offline
-keldurn-linux --data /path/to/Keldurn --state-dir /path/to/client-state
-keldurn-linux --logout
+bash scripts/keldurn-build-env.sh target/release/keldurn-linux \
+  --data /home/player/Downloads/Keldurn/KeldurnData/Data \
+  --state-dir /path/to/workspace/keldurn-linux/.build/state/player
+```
+
+The launcher sets the game's `BENILLA_HOME` to `--state-dir`; settings and addons
+stay in that folder. This keeps them separate from the official installation and
+other test profiles. Without `--state-dir`, state defaults to `.keldurn-state`
+beside the executable. Keep state under `/path/to/workspace` unless an external
+write location has been explicitly approved.
+
+Other modes, using the resulting executable through the wrapper:
+
+```sh
+bash scripts/keldurn-build-env.sh target/release/keldurn-linux --data /path/to/KeldurnData/Data --check-data
+bash scripts/keldurn-build-env.sh target/release/keldurn-linux --data /path/to/KeldurnData/Data --check-data --verify-hashes
+bash scripts/keldurn-build-env.sh target/release/keldurn-linux --data /path/to/KeldurnData/Data --state-dir /path/to/workspace/keldurn-linux/.build/state/offline --offline
+bash scripts/keldurn-build-env.sh target/release/keldurn-linux --logout
 ```
 
 `--check-data` validates the complete active manifest inventory; `--verify-hashes`
@@ -23,7 +37,7 @@ also streams SHA-256 checks of the selected manifest and each distinct object.
 `--offline` opens the game UI with networking disabled. These two modes never
 construct an authentication client, read the keyring, or open a browser.
 
-State defaults to `.keldurn-state` beside the executable. Game settings stay local.
+Game settings stay local; server settings imports and uploads are disabled.
 Online mode uses browser PKCE login on first use or confirmed session expiration,
 then stores the account session in a dedicated Secret Service record identified by
 `application=keldurn-linux` and `origin=https://play.keldurn.com`. It invokes the
@@ -44,13 +58,40 @@ the native WSS forbidden-status policy is still unconfirmed.
 The account session and admission metadata are retained in memory, and game
 credentials are supplied only through the process environment. Tokens and
 credentials are not written to launcher state or logs. The launcher retains
-admission extensions for later compatibility work; group finder, teleportation,
-and extended quests are outside this first launcher implementation.
+admission extensions in memory for negotiated gameplay features.
+
+## Desktop dungeon finder
+
+Online startup installs or updates this project's `KeldurnFinder` addon in
+`<state>/AddOns/KeldurnFinder`. It is enabled by default in a fresh profile. Only
+the launcher's marked files are updated; other addons and extra files are kept.
+A pre-existing unowned directory with that name stops startup: choose a fresh
+state folder or rename that addon directory before trying again.
+
+Open **Dungeons** on screen or type `/kfinder`. Choose roles and up to three
+dungeons; Random is offered only when the server supports it. Party leaders can
+search for missing roles or set one party destination. Group proposals require
+an explicit accept or decline. Enter and Return buttons submit travel requests;
+the server supplies the destination, permission and any refusal. Controls remain
+unavailable until this session enables the feature and a server catalog arrives.
+
+The quest log also uses the server's negotiated capacity, from 20 to 40 slots.
+The finder is an original desktop interface; it has no mobile or touch controls.
+
+## Manual acceptance
+
+Native world entry and basic ability use have been reported successful. Live
+finder, travel/return, completion and expanded quest cycles still require manual
+testing. Before replacing the official client, also check normal gameplay,
+saved sign-in after a restart and persistence of local settings. Passing local
+fixtures does not establish those live outcomes.
+
+## Local tests
 
 Unit tests need no game engine, account, real browser, or real keyring:
 
 ```sh
-bash /path/to/workspace/keldurn-linux/scripts/keldurn-build-env.sh cargo test -p keldurn-linux --lib --no-default-features
+bash /path/to/workspace/keldurn-linux/scripts/keldurn-build-env.sh cargo test --locked -p keldurn-linux --lib --no-default-features
 ```
 
 Tests use generated local TLS certificates, loopback servers, an in-memory store,

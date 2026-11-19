@@ -1901,6 +1901,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                             .entries
                             .iter()
                             .find(|e| !e.is_header && e.quest_id == mark)
+                            .filter(|e| {
+                                quest_live::slot(lua, &model, e.slot)
+                                    .is_some_and(|slot| slot.quest_id == mark)
+                            })
                             .map(|e| e.slot)
                     })
                     .flatten();

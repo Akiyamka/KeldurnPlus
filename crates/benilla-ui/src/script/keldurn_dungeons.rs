@@ -1,0 +1,629 @@
+//! Fork-owned desktop finder API. The snapshot is a mirror of server state; requests pass
+//! synchronously through the normal typed script host and never simulate queue or travel results.
+
+use mlua::{Lua, Table};
+
+/// A request made by our desktop addon, validated again by the application before sending.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DungeonIntent {
+    Join {
+        roles: u8,
+        dungeons: Vec<u16>,
+    },
+    Leave,
+    Counts,
+    FindMore {
+        dungeon: u16,
+        tank: u8,
+        healer: u8,
+        damage: u8,
+    },
+    SetDestination(u16),
+    Answer {
+        id: u32,
+        accept: bool,
+    },
+    Enter,
+    Return,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DungeonEntryView {
+    pub id: u16,
+    pub name: String,
+    pub min_level: u8,
+    pub max_level: u8,
+    pub eligible: bool,
+    pub queue_text: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DungeonProposalView {
+    pub id: u32,
+    pub dungeon: u16,
+    pub role: u8,
+    pub seconds: u32,
+    pub answered: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DungeonCompletionView {
+    pub dungeon: u16,
+    pub bags: u32,
+    pub insignias: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DungeonSnapshot {
+    pub available: bool,
+    pub roles_allowed: u8,
+    pub queued: bool,
+    pub queue_locked: bool,
+    pub queue_roles: u8,
+    pub queued_dungeons: Vec<u16>,
+    pub busy: bool,
+    pub in_group: bool,
+    pub leader: bool,
+    pub party_members: u8,
+    pub raid: bool,
+    pub can_enter: bool,
+    pub can_return: bool,
+    pub status_text: String,
+    pub notice: Option<String>,
+    pub catalog: Vec<DungeonEntryView>,
+    pub proposal: Option<DungeonProposalView>,
+    pub completion: Option<DungeonCompletionView>,
+}
+
+impl DungeonSnapshot {
+    /// Local structural/capability checks. The server remains authoritative about gameplay rules.
+    pub fn validate(&self, intent: &DungeonIntent) -> Result<(), &'static str> {
+        if !self.available {
+            return Err("Dungeon finder is unavailable.");
+        }
+        if self.busy {
+            return Err("Waiting for the server; try again shortly.");
+        }
+        match intent {
+            DungeonIntent::Join { roles, dungeons } => {
+                if self.queue_locked {
+                    return Err("The finder cooldown has not expired.");
+                }
+                if self.in_group {
+                    return Err("Use group search while in a party.");
+                }
+                if self.queued || self.proposal.is_some() {
+                    return Err("A queue or proposal is already active.");
+                }
+                if *roles == 0 || *roles & !self.roles_allowed != 0 || *roles & !7 != 0 {
+                    return Err("Choose an available role.");
+                }
+                if !(1..=3).contains(&dungeons.len())
+                    || (dungeons.contains(&0) && dungeons.len() != 1)
+                    || dungeons
+                        .iter()
+                        .enumerate()
+                        .any(|(i, id)| dungeons[..i].contains(id))
+                {
+                    return Err("Choose up to three dungeons, or Random alone.");
+                }
+                if dungeons
+                    .iter()
+                    .any(|id| !self.catalog.iter().any(|d| d.id == *id && d.eligible))
+                {
+                    return Err("A selected dungeon is unavailable.");
+                }
+            }
+            DungeonIntent::FindMore {
+                dungeon,
+                tank,
+                healer,
+                damage,
+            } => {
+                if self.queue_locked {
+                    return Err("The finder cooldown has not expired.");
+                }
+                self.validate_group_destination(*dungeon)?;
+                if self.queued {
+                    return Err("Stop the current search first.");
+                }
+                let needed = u16::from(*tank) + u16::from(*healer) + u16::from(*damage);
+                if *tank > 1
+                    || *healer > 1
+                    || *damage > 3
+                    || needed == 0
+                    || needed > u16::from(5u8.saturating_sub(self.party_members))
+                {
+                    return Err("Choose roles that fit the open party slots.");
+                }
+            }
+            DungeonIntent::SetDestination(dungeon) => {
+                self.validate_group_destination(*dungeon)?;
+                if self.queued {
+                    return Err("Stop the current search first.");
+                }
+            }
+            DungeonIntent::Leave if !self.queued => return Err("No active queue."),
+            DungeonIntent::Answer { id, .. } => {
+                if !self
+                    .proposal
+                    .as_ref()
+                    .is_some_and(|p| p.id == *id && !p.answered && p.seconds != 0)
+                {
+                    return Err("This proposal is no longer available.");
+                }
+            }
+            DungeonIntent::Enter if !self.can_enter => {
+                return Err("No dungeon travel is available.")
+            }
+            DungeonIntent::Return if !self.can_return => {
+                return Err("No return point is available.")
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn validate_group_destination(&self, dungeon: u16) -> Result<(), &'static str> {
+        if !self.in_group || !self.leader || self.raid {
+            return Err("A party leader must make this request.");
+        }
+        if dungeon == 0 || !self.catalog.iter().any(|d| d.id == dungeon && d.eligible) {
+            return Err("Choose an available party dungeon.");
+        }
+        Ok(())
+    }
+
+    fn table(&self, lua: &Lua) -> mlua::Result<Table> {
+        let table = lua.create_table()?;
+        table.set("available", self.available)?;
+        table.set("roles_allowed", self.roles_allowed)?;
+        table.set("queued", self.queued)?;
+        table.set("queue_locked", self.queue_locked)?;
+        table.set("queue_roles", self.queue_roles)?;
+        let queued = lua.create_table()?;
+        for (i, id) in self.queued_dungeons.iter().enumerate() {
+            queued.set(i + 1, *id)?;
+        }
+        table.set("queued_dungeons", queued)?;
+        table.set("busy", self.busy)?;
+        table.set("in_group", self.in_group)?;
+        table.set("leader", self.leader)?;
+        table.set("party_members", self.party_members)?;
+        table.set("raid", self.raid)?;
+        table.set("can_enter", self.can_enter)?;
+        table.set("can_return", self.can_return)?;
+        if !self.status_text.is_empty() {
+            table.set("status_text", self.status_text.clone())?;
+        }
+        table.set("notice", self.notice.clone())?;
+        let entries = lua.create_table()?;
+        for (i, d) in self.catalog.iter().enumerate() {
+            let row = lua.create_table()?;
+            row.set("id", d.id)?;
+            row.set("name", d.name.clone())?;
+            row.set("min_level", d.min_level)?;
+            row.set("max_level", d.max_level)?;
+            row.set("eligible", d.eligible)?;
+            row.set("queue_text", d.queue_text.clone())?;
+            entries.set(i + 1, row)?;
+        }
+        table.set("catalog", entries)?;
+        if let Some(p) = &self.proposal {
+            let row = lua.create_table()?;
+            row.set("id", p.id)?;
+            row.set("dungeon", p.dungeon)?;
+            row.set("role", p.role)?;
+            row.set(
+                "role_text",
+                match p.role {
+                    1 => "Tank",
+                    2 => "Healer",
+                    _ => "Damage",
+                },
+            )?;
+            row.set("seconds", p.seconds)?;
+            row.set("answered", p.answered)?;
+            table.set("proposal", row)?;
+        }
+        if let Some(c) = &self.completion {
+            let row = lua.create_table()?;
+            row.set("dungeon", c.dungeon)?;
+            row.set("bags", c.bags)?;
+            row.set("insignias", c.insignias)?;
+            table.set("completion", row)?;
+        }
+        Ok(table)
+    }
+}
+
+impl super::UiScript {
+    pub fn set_dungeon_snapshot(&self, snapshot: DungeonSnapshot) {
+        self.lua().set_app_data(snapshot);
+    }
+
+    pub fn dungeon_snapshot(&self) -> DungeonSnapshot {
+        self.lua()
+            .app_data_ref::<DungeonSnapshot>()
+            .map(|s| s.clone())
+            .unwrap_or_default()
+    }
+}
+
+pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
+    lua.set_app_data(DungeonSnapshot::default());
+    lua.globals().set(
+        "KeldurnFinderSnapshot",
+        lua.create_function(|lua, ()| {
+            lua.app_data_ref::<DungeonSnapshot>()
+                .expect("finder snapshot")
+                .table(lua)
+        })?,
+    )?;
+    lua.globals().set(
+        "KeldurnFinderAction",
+        lua.create_function(|lua, (action, args): (String, Option<Table>)| {
+            let args = args.unwrap_or(lua.create_table()?);
+            let intent = match action.as_str() {
+                "join" => DungeonIntent::Join {
+                    roles: args.get("roles")?,
+                    dungeons: args
+                        .get::<Table>("dungeons")?
+                        .sequence_values()
+                        .collect::<mlua::Result<Vec<u16>>>()?,
+                },
+                "leave" => DungeonIntent::Leave,
+                "counts" => DungeonIntent::Counts,
+                "find_more" => DungeonIntent::FindMore {
+                    dungeon: args.get("dungeon")?,
+                    tank: args.get("tank")?,
+                    healer: args.get("healer")?,
+                    damage: args.get("damage")?,
+                },
+                "destination" => DungeonIntent::SetDestination(args.get("dungeon")?),
+                "answer" => DungeonIntent::Answer {
+                    id: args.get("id")?,
+                    accept: args.get("accept")?,
+                },
+                "enter" => DungeonIntent::Enter,
+                "return" => DungeonIntent::Return,
+                _ => return Ok((false, Some("Unknown finder action.".to_owned()))),
+            };
+            let snapshot = lua
+                .app_data_ref::<DungeonSnapshot>()
+                .expect("finder snapshot")
+                .clone();
+            if let Err(reason) = snapshot.validate(&intent) {
+                return Ok((false, Some(reason.to_owned())));
+            }
+            super::calls::submit(lua, super::ScriptCall::KeldurnDungeon(intent))?;
+            Ok((true, None::<String>))
+        })?,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::script::{ScriptCall, UiScript};
+
+    fn available() -> DungeonSnapshot {
+        DungeonSnapshot {
+            available: true,
+            roles_allowed: 7,
+            catalog: (0..=4)
+                .map(|id| DungeonEntryView {
+                    id,
+                    name: format!("Fixture {id}"),
+                    min_level: 10,
+                    max_level: 60,
+                    eligible: true,
+                    queue_text: String::new(),
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn addon() -> UiScript {
+        let mut script = UiScript::new().unwrap();
+        script.keep_calls();
+        script.run("UISpecialFrames={}; SlashCmdList={}").unwrap();
+        let fixture = crate::framexml::parse(r#"<Ui>
+            <Font name="GameFontHighlight" font="Fonts\FRIZQT__.TTF" virtual="true"><FontHeight><AbsValue val="12"/></FontHeight></Font>
+            <Button name="UIPanelButtonTemplate" virtual="true"><NormalFont inherits="GameFontHighlight"/></Button>
+            <CheckButton name="UICheckButtonTemplate" virtual="true"/>
+        </Ui>"#).unwrap();
+        assert!(crate::loader::load(&script, &fixture, &|_| None)
+            .errors
+            .is_empty());
+        script
+            .run(include_str!(
+                "../../../keldurn-linux/addons/KeldurnFinder/KeldurnFinder.lua"
+            ))
+            .unwrap();
+        script
+    }
+
+    #[test]
+    fn unavailable_invalid_roles_selection_and_stale_proposals_send_nothing() {
+        let mut script = UiScript::new().unwrap();
+        script.keep_calls();
+        assert!(!script
+            .eval::<bool>("return KeldurnFinderAction('join',{roles=4,dungeons={1}})")
+            .unwrap());
+        let mut state = available();
+        state.roles_allowed = 4;
+        script.set_dungeon_snapshot(state);
+        for request in [
+            "'join',{roles=1,dungeons={1}}",
+            "'join',{roles=4,dungeons={}}",
+            "'join',{roles=4,dungeons={1,2,3,4}}",
+            "'join',{roles=4,dungeons={1,1}}",
+            "'join',{roles=4,dungeons={0,1}}",
+            "'join',{roles=4,dungeons={99}}",
+            "'answer',{id=1,accept=true}",
+            "'enter'",
+            "'return'",
+            "'leave'",
+            "'unknown'",
+        ] {
+            assert!(
+                !script
+                    .eval::<bool>(&format!("return KeldurnFinderAction({request})"))
+                    .unwrap(),
+                "{request}"
+            );
+        }
+        assert!(script.take_script_calls().is_empty());
+        assert!(script
+            .run("KeldurnFinderAction('join',{roles={},dungeons={1}})")
+            .is_err());
+    }
+
+    #[test]
+    fn typed_requests_do_not_optimistically_change_server_state() {
+        let mut script = UiScript::new().unwrap();
+        script.keep_calls();
+        script.set_dungeon_snapshot(available());
+        assert!(script
+            .eval::<bool>("return KeldurnFinderAction('join',{roles=5,dungeons={1,2}})")
+            .unwrap());
+        assert_eq!(
+            script.take_script_calls(),
+            vec![ScriptCall::KeldurnDungeon(DungeonIntent::Join {
+                roles: 5,
+                dungeons: vec![1, 2]
+            })]
+        );
+        assert!(!script.dungeon_snapshot().queued);
+        let mut state = available();
+        state.proposal = Some(DungeonProposalView {
+            id: 21,
+            dungeon: 1,
+            role: 4,
+            seconds: 25,
+            answered: false,
+        });
+        script.set_dungeon_snapshot(state);
+        assert!(script
+            .eval::<bool>("return KeldurnFinderAction('answer',{id=21,accept=false})")
+            .unwrap());
+        assert_eq!(
+            script.take_script_calls(),
+            vec![ScriptCall::KeldurnDungeon(DungeonIntent::Answer {
+                id: 21,
+                accept: false
+            })]
+        );
+        assert!(!script.dungeon_snapshot().proposal.unwrap().answered);
+    }
+
+    #[test]
+    fn original_addon_loads_refreshes_and_surfaces_server_refusals_without_errors() {
+        let mut script = addon();
+        let mut state = available();
+        state.status_text = "Queued · fixture".to_owned();
+        state.notice = Some("Finish combat before travelling.".to_owned());
+        state.queued = true;
+        script.set_dungeon_snapshot(state);
+        script.run("SlashCmdList.KELDURNFINDER()").unwrap();
+        script.tick(0.3);
+        assert_eq!(
+            script
+                .eval::<String>("return KeldurnFinderFrame.status:GetText()")
+                .unwrap(),
+            "Queued · fixture"
+        );
+        assert_eq!(
+            script
+                .eval::<String>("return KeldurnFinderFrame.notice:GetText()")
+                .unwrap(),
+            "Finish combat before travelling."
+        );
+        script.run("KeldurnFinderFrame.leave:Click()").unwrap();
+        assert!(script
+            .take_script_calls()
+            .contains(&ScriptCall::KeldurnDungeon(DungeonIntent::Leave)));
+        script.set_dungeon_snapshot(DungeonSnapshot::default());
+        script.tick(0.3);
+        assert!(!script
+            .eval::<bool>("return KeldurnFinderProposal:IsShown()")
+            .unwrap());
+        assert!(script.errors().is_empty(), "{:?}", script.errors());
+    }
+
+    #[test]
+    fn desktop_clicks_bound_selection_and_use_current_proposal_id() {
+        let mut script = addon();
+        script.set_dungeon_snapshot(available());
+        script.run("SlashCmdList.KELDURNFINDER()").unwrap();
+        script.tick(0.3);
+        script.run("for i=2,5 do KeldurnFinderFrame.rows[i].button:Click() end; KeldurnFinderFrame.queue:Click()").unwrap();
+        assert!(script
+            .take_script_calls()
+            .contains(&ScriptCall::KeldurnDungeon(DungeonIntent::Join {
+                roles: 4,
+                dungeons: vec![1, 2, 3]
+            })));
+        assert_eq!(
+            script
+                .eval::<String>("return KeldurnFinderFrame.notice:GetText()")
+                .unwrap(),
+            "Select at most three dungeons."
+        );
+        let mut state = available();
+        state.proposal = Some(DungeonProposalView {
+            id: 91,
+            dungeon: 2,
+            role: 2,
+            seconds: 20,
+            answered: false,
+        });
+        script.set_dungeon_snapshot(state);
+        script.tick(0.3);
+        assert!(script
+            .eval::<bool>("return KeldurnFinderProposal:IsShown()")
+            .unwrap());
+        script.run("KeldurnFinderProposal.accept:Click()").unwrap();
+        assert!(script
+            .take_script_calls()
+            .contains(&ScriptCall::KeldurnDungeon(DungeonIntent::Answer {
+                id: 91,
+                accept: true
+            })));
+        let mut state = available();
+        state.proposal = Some(DungeonProposalView {
+            id: 92,
+            dungeon: 3,
+            role: 4,
+            seconds: 15,
+            answered: false,
+        });
+        script.set_dungeon_snapshot(state);
+        script.tick(0.3);
+        script.run("KeldurnFinderProposal.decline:Click()").unwrap();
+        assert!(script
+            .take_script_calls()
+            .contains(&ScriptCall::KeldurnDungeon(DungeonIntent::Answer {
+                id: 92,
+                accept: false
+            })));
+        assert!(script.errors().is_empty(), "{:?}", script.errors());
+    }
+
+    #[test]
+    fn party_actions_require_leadership_and_respect_open_slots() {
+        let mut script = UiScript::new().unwrap();
+        script.keep_calls();
+        let mut state = available();
+        state.in_group = true;
+        state.party_members = 3;
+        script.set_dungeon_snapshot(state.clone());
+        assert!(!script
+            .eval::<bool>(
+                "return KeldurnFinderAction('find_more',{dungeon=1,tank=1,healer=0,damage=1})"
+            )
+            .unwrap());
+        state.leader = true;
+        script.set_dungeon_snapshot(state);
+        assert!(!script
+            .eval::<bool>(
+                "return KeldurnFinderAction('find_more',{dungeon=1,tank=1,healer=1,damage=3})"
+            )
+            .unwrap());
+        assert!(script
+            .eval::<bool>(
+                "return KeldurnFinderAction('find_more',{dungeon=1,tank=1,healer=0,damage=1})"
+            )
+            .unwrap());
+        assert!(script
+            .eval::<bool>("return KeldurnFinderAction('destination',{dungeon=2})")
+            .unwrap());
+        assert_eq!(
+            script.take_script_calls(),
+            vec![
+                ScriptCall::KeldurnDungeon(DungeonIntent::FindMore {
+                    dungeon: 1,
+                    tank: 1,
+                    healer: 0,
+                    damage: 1
+                }),
+                ScriptCall::KeldurnDungeon(DungeonIntent::SetDestination(2))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_completion_never_hides_later_travel_or_finder_refusals() {
+        let mut script = addon();
+        let mut state = available();
+        state.completion = Some(DungeonCompletionView {
+            dungeon: 1,
+            bags: 2,
+            insignias: 5,
+        });
+        script.set_dungeon_snapshot(state.clone());
+        script.run("SlashCmdList.KELDURNFINDER()").unwrap();
+        script.tick(0.3);
+        assert!(script
+            .eval::<String>("return KeldurnFinderFrame.notice:GetText()")
+            .unwrap()
+            .starts_with("Completed:"));
+        for refusal in [
+            "Travel cooldown: 30 seconds.",
+            "The server rejected a role for your class.",
+        ] {
+            state.notice = Some(refusal.to_owned());
+            script.set_dungeon_snapshot(state.clone());
+            script.tick(0.3);
+            assert_eq!(
+                script
+                    .eval::<String>("return KeldurnFinderFrame.notice:GetText()")
+                    .unwrap(),
+                refusal
+            );
+        }
+        assert!(script.errors().is_empty(), "{:?}", script.errors());
+    }
+
+    #[test]
+    fn level_or_catalog_changes_release_obsolete_local_selections() {
+        let mut script = addon();
+        let mut state = available();
+        script.set_dungeon_snapshot(state.clone());
+        script.run("SlashCmdList.KELDURNFINDER()").unwrap();
+        script.tick(0.3);
+        script
+            .run("for i=2,4 do KeldurnFinderFrame.rows[i].button:Click() end")
+            .unwrap();
+        for entry in &mut state.catalog {
+            entry.eligible = entry.id == 4;
+        }
+        script.set_dungeon_snapshot(state);
+        script.tick(0.3);
+        script
+            .run("KeldurnFinderFrame.rows[5].button:Click(); KeldurnFinderFrame.queue:Click()")
+            .unwrap();
+        assert!(script
+            .take_script_calls()
+            .contains(&ScriptCall::KeldurnDungeon(DungeonIntent::Join {
+                roles: 4,
+                dungeons: vec![4]
+            })));
+        let mut replacement = available();
+        replacement.catalog.retain(|entry| entry.id == 2);
+        script.set_dungeon_snapshot(replacement);
+        script.tick(0.3);
+        script
+            .run("KeldurnFinderFrame.rows[1].button:Click(); KeldurnFinderFrame.queue:Click()")
+            .unwrap();
+        assert!(script
+            .take_script_calls()
+            .contains(&ScriptCall::KeldurnDungeon(DungeonIntent::Join {
+                roles: 4,
+                dungeons: vec![2]
+            })));
+        assert!(script.errors().is_empty(), "{:?}", script.errors());
+    }
+}
