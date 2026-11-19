@@ -18,12 +18,16 @@ use crate::net::{ClientCommand, NetCommands, NetHandlerApp};
 
 use super::{QuestEvent, QuestLog};
 
+mod readiness;
+use readiness::HelloReadiness;
+
 #[derive(Resource, Clone)]
 pub(crate) struct ExtraQuestLog {
     capacity: u8,
     rows: [QuestSlotView; EXTRA_SLOTS],
     owner: Option<u64>,
     enabled: bool,
+    readiness: HelloReadiness,
 }
 
 impl Default for ExtraQuestLog {
@@ -33,24 +37,50 @@ impl Default for ExtraQuestLog {
             rows: [QuestSlotView::default(); EXTRA_SLOTS],
             owner: None,
             enabled: false,
+            readiness: HelloReadiness::default(),
         }
     }
 }
 
 impl ExtraQuestLog {
-    /// One hello per character session. A repeated Connected for that character is harmless;
-    /// the ordinary end events clear the owner before a later login of the same character.
-    fn begin(&mut self, owner: u64, profile: bool, offline: bool) -> Option<ClientCommand> {
+    /// Ownership starts at Connected; the native login prelude precedes its one quest hello
+    /// (0x1406a4092..0x1406a40ee, then 0x1406a4890). Local-only settings have no imports to wait on.
+    fn begin(&mut self, owner: u64, profile: bool, offline: bool, tutorial_ready: bool) {
         if self.owner == Some(owner) {
-            return None;
+            if tutorial_ready {
+                self.readiness.tutorial_observed();
+            }
+            return;
         }
-        let enabled = profile && !offline;
         *self = Self {
             owner: Some(owner),
-            enabled,
+            enabled: profile && !offline,
             ..Default::default()
         };
-        enabled.then(|| ClientCommand::KeldurnExtension {
+        if tutorial_ready {
+            self.readiness.tutorial_observed();
+        }
+    }
+
+    fn note_prelude(&mut self, event: &SessionEvent) -> Option<ClientCommand> {
+        if !self.enabled || self.owner.is_none() {
+            return None;
+        }
+        match event {
+            SessionEvent::TutorialFlags(_) => self.readiness.tutorial_observed(),
+            SessionEvent::AccountDataMd5(_) | SessionEvent::AccountDataMd5Observed => {
+                self.readiness.account_data_observed()
+            }
+            _ => return None,
+        }
+        self.take_hello()
+    }
+
+    fn take_hello(&mut self) -> Option<ClientCommand> {
+        if !self.enabled || !self.readiness.take_hello() {
+            return None;
+        }
+        Some(ClientCommand::KeldurnExtension {
             channel: CHANNEL,
             kind: HELLO_KIND,
             payload: HELLO_PAYLOAD.to_vec(),
@@ -132,6 +162,9 @@ pub(super) fn register(app: &mut App) {
     use SessionEventKind as K;
     app.init_resource::<ExtraQuestLog>()
         .net_handler(K::Connected, on_connected)
+        .net_handler(K::TutorialFlags, on_prelude)
+        .net_handler(K::AccountDataMd5, on_prelude)
+        .net_handler(K::AccountDataMd5Observed, on_prelude)
         .net_handler(K::KeldurnExtension, on_extension)
         .net_handler(K::LoggedOut, on_end)
         .net_handler(K::Disconnected, on_end)
@@ -144,13 +177,37 @@ fn on_connected(
     commands: Res<NetCommands>,
     offline: Option<Res<crate::net::NetOffline>>,
 ) {
-    let SessionEvent::Connected { self_guid, .. } = event else {
+    let SessionEvent::Connected {
+        self_guid,
+        tutorial_flags,
+        ..
+    } = event
+    else {
         return;
     };
     let profile = std::env::var("KELDURN_EXTENSIONS").is_ok_and(|v| v == "1");
     let offline = offline.is_some() || crate::run_mode::keldurn_offline();
-    if let Some(hello) = extra.begin(self_guid, profile, offline) {
-        let _ = commands.0.send(hello);
+    extra.begin(self_guid, profile, offline, tutorial_flags.is_some());
+    if !offline {
+        queue_hello(&commands, extra.take_hello());
+    }
+}
+
+fn on_prelude(
+    In(event): In<SessionEvent>,
+    mut extra: ResMut<ExtraQuestLog>,
+    commands: Res<NetCommands>,
+    offline: Option<Res<crate::net::NetOffline>>,
+) {
+    if offline.is_some() || crate::run_mode::keldurn_offline() {
+        return;
+    }
+    queue_hello(&commands, extra.note_prelude(&event));
+}
+
+fn queue_hello(commands: &NetCommands, hello: Option<ClientCommand>) {
+    if hello.is_some_and(|hello| commands.0.send(hello).is_ok()) {
+        info!(target: "keldurn::quests", "quest hello QUEUED");
     }
 }
 
@@ -208,7 +265,23 @@ fn on_extension(In(event): In<SessionEvent>, world: &mut World) {
             return;
         }
     };
-    if !world.resource_mut::<ExtraQuestLog>().apply(&message) {
+    let changed = {
+        let mut extra = world.resource_mut::<ExtraQuestLog>();
+        if !extra.enabled || extra.owner.is_none() {
+            return;
+        }
+        // Decode has validated the complete message. Report capability even when the first
+        // valid response is the unchanged stock capacity, without logging any quest contents.
+        let capacity = message.capacity();
+        let form = match &message {
+            KeldurnExtraQuestMessage::Snapshot { .. } => "snapshot",
+            KeldurnExtraQuestMessage::Update { .. } => "update",
+            KeldurnExtraQuestMessage::Capacity { .. } => "capacity only",
+        };
+        info!(target: "keldurn::quests", capacity, form, "valid capability received");
+        extra.apply(&message)
+    };
+    if !changed {
         return;
     }
     if let Some(mut giver) = world.get_resource_mut::<crate::ui_quest::QuestGiver>() {
