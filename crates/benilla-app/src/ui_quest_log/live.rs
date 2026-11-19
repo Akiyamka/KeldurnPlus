@@ -13,7 +13,7 @@ use bevy::prelude::*;
 use benilla_ui::script::live::LiveAsk;
 use benilla_ui::script::{
     QuestClock, QuestClockRead, QuestCoinage, QuestCreatureName, QuestHeld, QuestObjectName,
-    QuestPlayer, QuestSlots, QuestStanding, QuestText, SelfRead,
+    QuestPlayer, QuestSlots, QuestStanding, QuestText, SelfRead, UnifiedQuestSlots,
 };
 
 use crate::net::{Reputations, ServerWallClock};
@@ -34,6 +34,8 @@ pub(crate) struct QuestLogLive<'w, 's> {
     me: Option<Res<'w, crate::net::SelfGuid>>,
     states: Option<Res<'w, crate::world_state::WorldStates>>,
     unit_names: crate::ui_unit::NameTables<'w>,
+    extra: Option<Res<'w, super::ExtraQuestLog>>,
+    actor: Query<'w, 's, &'static crate::net::Guid, With<crate::net::SelfPlayer>>,
 }
 
 impl QuestLogLive<'_, '_> {
@@ -92,7 +94,14 @@ impl QuestLogLive<'_, '_> {
 
 impl crate::script_calls::live::LiveFamily for QuestLogLive<'_, '_> {
     fn answer(&mut self, ask: &mut LiveAsk<'_>) -> bool {
-        ask.answer(|_: &QuestSlots| self.player().map(|s| super::slot_views(&s.0)))
+        ask.answer(|_: &UnifiedQuestSlots| {
+            let actor = self.actor.single().ok().map(|guid| guid.0);
+            let me = self.me.as_deref().and_then(|me| me.0);
+            let extra = actor
+                .filter(|guid| Some(*guid) == me)
+                .and_then(|guid| self.extra.as_deref()?.for_owner(guid));
+            self.player().map(|s| super::unified_slots(&s.0, extra))
+        }) || ask.answer(|_: &QuestSlots| self.player().map(|s| super::slot_views(&s.0)))
             || ask.answer(|q: &QuestHeld| {
                 let store = self.player()?;
                 let items = self.stores.item_objects(&self.objects);
