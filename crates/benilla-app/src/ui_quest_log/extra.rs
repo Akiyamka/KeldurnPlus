@@ -199,6 +199,14 @@ fn on_prelude(
     commands: Res<NetCommands>,
     offline: Option<Res<crate::net::NetOffline>>,
 ) {
+    if !matches!(
+        event,
+        SessionEvent::TutorialFlags(_)
+            | SessionEvent::AccountDataMd5(_)
+            | SessionEvent::AccountDataMd5Observed
+    ) {
+        return;
+    }
     if offline.is_some() || crate::run_mode::keldurn_offline() {
         return;
     }
