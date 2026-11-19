@@ -1640,14 +1640,14 @@ pub(super) mod tests {
         assert!(beds.len() > 100, "the install's beds: {}", beds.len());
         let mut mono_align = 0;
         for path in &beds {
-            let archive = chain.archive_for(path).expect("in the chain");
+            let source = chain.file_for(path).expect("in the chain");
             let mut head = vec![0u8; 4096];
-            let n = archive.open_file(path).unwrap().read(&mut head).unwrap();
+            let n = source.open().unwrap().read(&mut head).unwrap();
             head.truncate(n);
             let (frame, data_len, align) = wav_frame_and_data_len(&head).expect(path);
             mono_align += usize::from(align < frame);
 
-            let file = archive.open_file(path).expect("opens");
+            let file = source.open().expect("opens");
             let len = file.size();
             let streamed = stream_from_source(file, len).expect(path).num_frames();
             assert_eq!(streamed, data_len / frame, "{path}: streamed frames");

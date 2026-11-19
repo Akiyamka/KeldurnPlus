@@ -598,6 +598,8 @@ dependencies = [
  "clap",
  "glam 0.31.1",
  "image",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

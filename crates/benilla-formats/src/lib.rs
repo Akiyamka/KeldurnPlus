@@ -13,6 +13,9 @@ pub use benilla_blp::{full_mip_count, BlpTexels};
 
 mod chain;
 pub use chain::{upscale_active, Chain, ChainEntry, UPSCALE_FACTOR};
+mod content_store;
+mod resource_file;
+pub use resource_file::{ResolvedFile, ResourceFile};
 /// Loose `.tga` art, as addon folders ship it.
 mod tga;
 pub use tga::{tga_texture_size, tga_to_rgba, TGA_GATE_PREFIX};
