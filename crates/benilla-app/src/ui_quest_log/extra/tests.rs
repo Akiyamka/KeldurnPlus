@@ -25,7 +25,7 @@ fn snapshot(capacity: u8) -> KeldurnExtraQuestMessage {
 
 fn started() -> ExtraQuestLog {
     let mut extra = ExtraQuestLog::default();
-    assert!(extra.begin(7, true, false).is_some());
+    extra.begin(7, true, false, false);
     extra
 }
 
@@ -83,35 +83,110 @@ fn keldurn_extra_snapshot_delta_capacity_mask_and_zero_id_follow_the_documented_
     );
 }
 
+fn hello(command: Option<ClientCommand>) {
+    assert!(
+        matches!(command, Some(ClientCommand::KeldurnExtension { channel:3, kind:1, payload }) if payload == b"questlog40")
+    );
+}
+
 #[test]
-fn keldurn_extra_hello_is_once_per_profile_session_and_char_switch_discards_the_overlay() {
+fn keldurn_extra_hello_waits_for_both_prelude_signals_in_either_order_once() {
+    for signals in [
+        [
+            SessionEvent::TutorialFlags(vec![0; 32]),
+            SessionEvent::AccountDataMd5([[0; 16]; 8]),
+        ],
+        [
+            SessionEvent::AccountDataMd5([[0; 16]; 8]),
+            SessionEvent::TutorialFlags(vec![0; 32]),
+        ],
+    ] {
+        let mut extra = ExtraQuestLog::default();
+        assert!(
+            extra.note_prelude(&signals[0]).is_none(),
+            "a signal before ownership is not carried into a character login"
+        );
+        extra.begin(7, true, false, false);
+        assert!(extra.take_hello().is_none(), "Connected alone is premature");
+        assert!(extra.note_prelude(&signals[0]).is_none());
+        assert!(
+            extra.note_prelude(&signals[0]).is_none(),
+            "a duplicate of one signal is not both signals"
+        );
+        hello(extra.note_prelude(&signals[1]));
+        for signal in &signals {
+            assert!(extra.note_prelude(signal).is_none());
+        }
+        extra.begin(7, true, false, true);
+        assert!(
+            extra.take_hello().is_none(),
+            "duplicate Connected must not send twice"
+        );
+    }
+}
+
+#[test]
+fn keldurn_extra_hello_uses_cached_tutorial_and_clears_readiness_at_each_login() {
+    let md5 = SessionEvent::AccountDataMd5([[0; 16]; 8]);
     let mut extra = ExtraQuestLog::default();
+    extra.begin(7, true, false, true);
+    assert!(extra.take_hello().is_none());
+    hello(extra.note_prelude(&md5));
     assert!(
-        extra.begin(7, false, false).is_none(),
-        "ordinary Everwood sends no hello"
+        !extra.apply(&KeldurnExtraQuestMessage::Capacity { capacity: 20 }),
+        "an explicit valid twenty-slot response need not change the view"
     );
-    assert!(!extra.apply(&snapshot(40)));
-    assert!(
-        extra.begin(8, true, true).is_none(),
-        "offline remains legacy twenty"
-    );
-    assert!(!extra.apply(&snapshot(40)));
-    let hello = extra.begin(9, true, false).unwrap();
-    assert!(
-        matches!(hello, ClientCommand::KeldurnExtension { channel:3, kind:1, payload } if payload == b"questlog40")
-    );
-    assert!(extra.begin(9, true, false).is_none());
+    assert_eq!(extra.capacity, 20);
     assert!(extra.apply(&snapshot(40)));
-    assert!(extra.begin(10, true, false).is_some());
+    extra.begin(8, true, false, false);
     assert_eq!(extra.view(&ObjectFields::default()).len(), 20);
     assert!(extra.rows.iter().all(|r| r.quest_id == 0));
-    extra.reset();
-    assert_eq!(extra.capacity, 20);
-    assert!(extra.owner.is_none() && !extra.enabled);
     assert!(
-        extra.begin(10, true, false).is_some(),
-        "a new login renews the same character's hello"
+        extra.note_prelude(&md5).is_none(),
+        "the former character's tutorial latch was reset"
     );
+    hello(extra.note_prelude(&SessionEvent::TutorialFlags(vec![0; 32])));
+    extra.reset();
+    assert!(extra.owner.is_none() && !extra.enabled);
+    extra.begin(8, true, false, true);
+    assert!(extra.take_hello().is_none());
+    hello(extra.note_prelude(&md5));
+}
+
+#[test]
+fn keldurn_extra_profile_disabled_and_offline_never_queue_a_hello_or_accept_extras() {
+    for (profile, offline) in [(false, false), (false, true), (true, true)] {
+        let mut extra = ExtraQuestLog::default();
+        extra.begin(7, profile, offline, true);
+        assert!(extra
+            .note_prelude(&SessionEvent::TutorialFlags(vec![0; 32]))
+            .is_none());
+        assert!(extra
+            .note_prelude(&SessionEvent::AccountDataMd5([[0; 16]; 8]))
+            .is_none());
+        assert!(extra.take_hello().is_none());
+        assert!(!extra.apply(&snapshot(40)));
+        assert_eq!(extra.capacity, 20);
+    }
+}
+
+#[test]
+fn keldurn_cached_account_readiness_is_payload_free_and_does_not_duplicate_the_hello() {
+    let mut extra = ExtraQuestLog::default();
+    extra.begin(7, true, false, true);
+    hello(extra.note_prelude(&SessionEvent::AccountDataMd5Observed));
+    assert!(extra
+        .note_prelude(&SessionEvent::AccountDataMd5([[0; 16]; 8]))
+        .is_none());
+    assert!(extra
+        .note_prelude(&SessionEvent::AccountDataMd5Observed)
+        .is_none());
+    extra.reset();
+    extra.begin(8, true, false, false);
+    assert!(extra
+        .note_prelude(&SessionEvent::AccountDataMd5Observed)
+        .is_none());
+    hello(extra.note_prelude(&SessionEvent::TutorialFlags(vec![0; 32])));
 }
 
 #[test]
@@ -156,7 +231,9 @@ fn keldurn_extra_packet_dispatch_keeps_quests_separate_and_resets_at_each_end_ev
         },
         SessionEvent::CharacterLoginFailed { result: 1 },
     ] {
-        world.resource_mut::<ExtraQuestLog>().begin(7, true, false);
+        world
+            .resource_mut::<ExtraQuestLog>()
+            .begin(7, true, false, false);
         world
             .run_system_once_with(on_extension, extension(103, &[40]))
             .unwrap();
@@ -174,6 +251,10 @@ fn keldurn_extra_packet_dispatch_keeps_quests_separate_and_resets_at_each_end_ev
             .run_system_once_with(on_extension, extension(104, b"future"))
             .unwrap();
         assert_eq!(world.resource::<QuestLog>().events.len(), count);
+        assert!(world
+            .resource_mut::<ExtraQuestLog>()
+            .note_prelude(&SessionEvent::AccountDataMd5Observed)
+            .is_none());
         world.run_system_once_with(on_end, end).unwrap();
         assert_eq!(world.resource::<ExtraQuestLog>().capacity, 20);
         assert!(world
@@ -181,6 +262,13 @@ fn keldurn_extra_packet_dispatch_keeps_quests_separate_and_resets_at_each_end_ev
             .rows
             .iter()
             .all(|r| r.quest_id == 0));
+        let mut extra = world.resource_mut::<ExtraQuestLog>();
+        extra.begin(7, true, false, true);
+        assert!(
+            extra.take_hello().is_none(),
+            "end events discarded the former account-data observation"
+        );
+        extra.reset();
     }
     // Initialization checks every nested Bevy borrow, including the mutable quest cache and
     // the independent read-only overlay used by the live getters.
@@ -359,4 +447,58 @@ fn keldurn_hosted_abandon_rejects_hidden_or_replaced_rows_while_a_template_is_pe
             .collect::<Vec<_>>(),
         [39]
     );
+}
+
+#[test]
+fn keldurn_registered_prelude_handlers_queue_once_and_publish_explicit_server_capacity() {
+    for cached_tutorial in [false, true] {
+        let (mut app, rx, _) = hosted_app();
+        app.world_mut()
+            .resource_mut::<ExtraQuestLog>()
+            .begin(8, true, false, cached_tutorial);
+        // These are the real registered handlers alongside AccountData's independent consumer.
+        let md5 = SessionEvent::AccountDataMd5([[0; 16]; 8]);
+        crate::net::handlers::dispatch(app.world_mut(), vec![md5.clone(), md5.clone()]);
+        let mut queued: Vec<_> = rx
+            .try_iter()
+            .filter(|c| matches!(c, ClientCommand::KeldurnExtension { channel: 3, .. }))
+            .collect();
+        assert_eq!(queued.len(), usize::from(cached_tutorial));
+        crate::net::handlers::dispatch(
+            app.world_mut(),
+            vec![
+                SessionEvent::TutorialFlags(vec![0; 32]),
+                SessionEvent::AccountDataMd5Observed,
+                md5,
+            ],
+        );
+        queued.extend(
+            rx.try_iter()
+                .filter(|c| matches!(c, ClientCommand::KeldurnExtension { channel: 3, .. })),
+        );
+        assert_eq!(queued.len(), 1);
+        hello(queued.pop());
+        // Restore the live actor's ownership; Connected owns the overlay before object arrival.
+        app.world_mut()
+            .resource_mut::<ExtraQuestLog>()
+            .begin(7, true, false, true);
+        crate::net::handlers::dispatch(app.world_mut(), vec![extension(103, &[20])]);
+        crate::script_calls::with_hosted_vm(app.world_mut(), |s| {
+            assert_eq!(
+                s.unwrap()
+                    .eval::<i64>("return GetQuestLogCapacity()")
+                    .unwrap(),
+                20
+            );
+        });
+        crate::net::handlers::dispatch(app.world_mut(), vec![extension(103, &[40])]);
+        crate::script_calls::with_hosted_vm(app.world_mut(), |s| {
+            assert_eq!(
+                s.unwrap()
+                    .eval::<i64>("return GetQuestLogCapacity()")
+                    .unwrap(),
+                40
+            );
+        });
+    }
 }
