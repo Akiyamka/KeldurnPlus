@@ -5,8 +5,7 @@
 /// A desktop dungeon request. It cannot express positions, movement or client-side rewards.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DungeonRequest {
-    /// Extended native dungeon capabilities (`0x14170f480`), not the legacy hello 1.
-    Hello,
+    Hello(DungeonHelloVersion),
     Join {
         roles: u8,
         dungeons: Vec<u16>,
@@ -25,6 +24,14 @@ pub enum DungeonRequest {
     },
     SetDestination(u16),
     Travel(TravelAction),
+}
+
+/// Admission selects the native hello version; legacy finder support remains available.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DungeonHelloVersion {
+    #[default]
+    Legacy,
+    Extended,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,9 +170,7 @@ pub fn decode(kind: u8, payload: &[u8]) -> Option<DungeonMessage> {
                     min_level: r.u8()?,
                     max_level: r.u8()?,
                 };
-                if rows.iter().any(|d: &Dungeon| d.id == row.id) {
-                    return None;
-                }
+                // Native `0x141704293..0x141704367` appends rows without ID deduplication.
                 rows.push(row);
             }
             DungeonMessage::Catalog(rows)
@@ -363,7 +368,7 @@ impl DungeonRequest {
     /// The complete `KLDN` body, or `None` for a structurally invalid request.
     pub fn encode(&self) -> Option<Vec<u8>> {
         let kind = match self {
-            Self::Hello => 1,
+            Self::Hello(_) => 1,
             Self::Join { roles, dungeons } => {
                 if *roles == 0 || *roles & !7 != 0 || !(1..=3).contains(&dungeons.len()) {
                     return None;
@@ -412,7 +417,10 @@ impl DungeonRequest {
         };
         let mut body = vec![b'K', b'L', b'D', b'N', 1, 1, kind];
         match self {
-            Self::Hello => body.push(2),
+            Self::Hello(version) => body.push(match version {
+                DungeonHelloVersion::Legacy => 1,
+                DungeonHelloVersion::Extended => 2,
+            }),
             Self::Join { roles, dungeons } => {
                 body.push(*roles);
                 body.push(dungeons.len() as u8);
@@ -669,9 +677,38 @@ mod tests {
     }
 
     #[test]
+    fn native_catalog_retains_duplicate_ids_in_arrival_order() {
+        let mut payload = vec![2];
+        for (area, wing, low, high) in [(2437u32, 14u8, 10u8, 20u8), (796, 1, 30, 40)] {
+            payload.extend(7u16.to_le_bytes());
+            payload.extend(area.to_le_bytes());
+            payload.extend(389u32.to_le_bytes());
+            payload.extend([wing, low, high]);
+        }
+        let Some(DungeonMessage::Catalog(rows)) = decode(101, &payload) else {
+            panic!("native catalog rows must be retained");
+        };
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].id, rows[1].id), (7, 7));
+        assert_eq!((rows[0].lookup_a, rows[1].lookup_a), (2437, 796));
+        assert_eq!((rows[0].wing, rows[1].wing), (14, 1));
+        assert_eq!((rows[0].min_level, rows[1].min_level), (10, 30));
+        for end in 0..payload.len() {
+            assert!(decode(101, &payload[..end]).is_none());
+        }
+    }
+
+    #[test]
     fn native_requests_have_exact_envelopes_and_little_endian_fields() {
         for (request, suffix) in [
-            (DungeonRequest::Hello, vec![1, 2]),
+            (
+                DungeonRequest::Hello(DungeonHelloVersion::Legacy),
+                vec![1, 1],
+            ),
+            (
+                DungeonRequest::Hello(DungeonHelloVersion::Extended),
+                vec![1, 2],
+            ),
             (
                 DungeonRequest::Join {
                     roles: 5,

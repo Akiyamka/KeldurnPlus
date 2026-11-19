@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use benilla_protocol::messages::keldurn::dungeons::{
-    self, Dungeon, DungeonCompletion, DungeonCounts, DungeonMessage, DungeonProposal,
-    DungeonRequest, DungeonStatus, TravelAction,
+    self, Dungeon, DungeonCompletion, DungeonCounts, DungeonHelloVersion, DungeonMessage,
+    DungeonProposal, DungeonRequest, DungeonStatus, TravelAction,
 };
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use benilla_ui::script::keldurn_dungeons::{
@@ -18,16 +18,18 @@ use bevy::prelude::*;
 use crate::net::{ClientCommand, NetCommands, NetHandlerApp, ObjectStore, SelfGuid, SelfPlayer};
 
 const PENDING_TIMEOUT: Duration = Duration::from_secs(3);
+const HELLO_INTERVAL: Duration = Duration::from_secs(15);
+const MAX_HELLO_ATTEMPTS: u8 = 3;
 
 pub(crate) struct DungeonPlugin;
 
 impl Plugin for DungeonPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(DungeonState {
-            enabled: std::env::var("KELDURN_DUNGEONS").as_deref() == Ok("1")
-                && std::env::var("KELDURN_OFFLINE").as_deref() != Ok("1"),
-            ..Default::default()
-        })
+        app.insert_resource(DungeonState::configured(
+            std::env::var("KELDURN_EXTENSIONS").as_deref() == Ok("1"),
+            std::env::var("KELDURN_OFFLINE").as_deref() == Ok("1"),
+            std::env::var("KELDURN_DUNGEONS").as_deref() == Ok("1"),
+        ))
         .net_handler(SessionEventKind::Connected, on_connected)
         .net_handler(SessionEventKind::LoggedOut, on_end)
         .net_handler(SessionEventKind::Disconnected, on_end)
@@ -45,6 +47,9 @@ impl Plugin for DungeonPlugin {
 #[derive(Resource, Default)]
 pub(crate) struct DungeonState {
     enabled: bool,
+    hello_version: DungeonHelloVersion,
+    hello_attempts: u8,
+    last_hello: Option<Instant>,
     connected: bool,
     available: bool,
     catalog: Vec<Dungeon>,
@@ -65,12 +70,44 @@ pub(crate) struct DungeonState {
 }
 
 impl DungeonState {
+    fn configured(keldurn_profile: bool, offline: bool, extended: bool) -> Self {
+        Self {
+            enabled: keldurn_profile && !offline,
+            hello_version: if extended {
+                DungeonHelloVersion::Extended
+            } else {
+                DungeonHelloVersion::Legacy
+            },
+            ..Default::default()
+        }
+    }
+
     fn reset(&mut self) {
         let enabled = self.enabled;
+        let hello_version = self.hello_version;
         *self = Self {
             enabled,
+            hello_version,
             ..Default::default()
         };
+    }
+
+    /// Native `0x140adffc2..0x140ae0144`: immediate, then 15 s, at most three attempts.
+    fn negotiate(&mut self, net: &NetCommands, now: Instant) {
+        if !self.enabled
+            || !self.connected
+            || self.available
+            || self.hello_attempts >= MAX_HELLO_ATTEMPTS
+            || self
+                .last_hello
+                .is_some_and(|last| now.saturating_duration_since(last) < HELLO_INTERVAL)
+        {
+            return;
+        }
+        send(net, DungeonRequest::Hello(self.hello_version));
+        // The native counter advances after an attempted enqueue, including an error result.
+        self.hello_attempts += 1;
+        self.last_hello = Some(now);
     }
 
     fn apply(&mut self, message: DungeonMessage, now: Instant) {
@@ -154,7 +191,9 @@ impl DungeonState {
 
     fn snapshot(&self, now: Instant) -> DungeonSnapshot {
         let status = self.status.as_ref();
-        let extended = status.and_then(|(s, _)| s.extended.as_ref());
+        let extended = status
+            .filter(|_| self.hello_version == DungeonHelloVersion::Extended)
+            .and_then(|(s, _)| s.extended.as_ref());
         let in_group = self.in_group || status.is_some_and(|(s, _)| matches!(s.state, 2 | 4));
         let queued = status.is_some_and(|(s, _)| matches!(s.state, 1..=3));
         let proposal = self
@@ -168,28 +207,45 @@ impl DungeonState {
                 answered: self.answered.is_some_and(|(id, _)| id == p.id),
             })
             .filter(|p| p.seconds != 0);
-        let status_text = match status {
-            Some((s, at)) if s.lockout > 0 && remaining(*at, s.lockout, now) > 0 => format!(
-                "Finder cooldown: {} seconds",
-                remaining(*at, s.lockout, now)
-            ),
-            Some((s, at)) if s.state == 2 => format!(
-                "Group search · need T/H/D {}/{}/{} · {} seconds",
-                s.need_tank,
-                s.need_healer,
-                s.need_damage,
-                u64::from(s.waited).saturating_add(now.saturating_duration_since(*at).as_secs())
-            ),
-            Some((s, at)) if s.state == 1 => format!(
-                "Searching for a group · {} seconds",
-                u64::from(s.waited).saturating_add(now.saturating_duration_since(*at).as_secs())
-            ),
-            Some((s, _)) if s.state == 3 => "A group is ready for confirmation.".to_owned(),
-            Some((s, _)) if s.state == 4 => {
-                format!("Group destination: {}", self.name(s.destination))
+        let status_text = if !self.enabled {
+            "Dungeon finder is disabled for this client profile.".to_owned()
+        } else if !self.connected {
+            "Enter the world to use the dungeon finder.".to_owned()
+        } else if !self.available {
+            if self.hello_attempts >= MAX_HELLO_ATTEMPTS
+                && self
+                    .last_hello
+                    .is_some_and(|last| now.saturating_duration_since(last) >= HELLO_INTERVAL)
+            {
+                "Dungeon finder is still unavailable. Re-enter the world to retry.".to_owned()
+            } else {
+                "Waiting for the server's dungeon finder.".to_owned()
             }
-            _ if self.available => "Choose roles and dungeons to join the queue.".to_owned(),
-            _ => "Dungeon finder is unavailable on this session.".to_owned(),
+        } else {
+            match status {
+                Some((s, at)) if s.lockout > 0 && remaining(*at, s.lockout, now) > 0 => format!(
+                    "Finder cooldown: {} seconds",
+                    remaining(*at, s.lockout, now)
+                ),
+                Some((s, at)) if s.state == 2 => format!(
+                    "Group search · need T/H/D {}/{}/{} · {} seconds",
+                    s.need_tank,
+                    s.need_healer,
+                    s.need_damage,
+                    u64::from(s.waited)
+                        .saturating_add(now.saturating_duration_since(*at).as_secs())
+                ),
+                Some((s, at)) if s.state == 1 => format!(
+                    "Searching for a group · {} seconds",
+                    u64::from(s.waited)
+                        .saturating_add(now.saturating_duration_since(*at).as_secs())
+                ),
+                Some((s, _)) if s.state == 3 => "A group is ready for confirmation.".to_owned(),
+                Some((s, _)) if s.state == 4 => {
+                    format!("Group destination: {}", self.name(s.destination))
+                }
+                _ => "Choose roles and dungeons to join the queue.".to_owned(),
+            }
         };
         let mut catalog: Vec<DungeonEntryView> = self
             .catalog
@@ -233,7 +289,7 @@ impl DungeonState {
             }
         }
         DungeonSnapshot {
-            available: self.available && self.connected,
+            available: self.enabled && self.available && self.connected,
             roles_allowed: class_roles(self.class),
             queued,
             queue_locked: status.is_some_and(|(s, at)| remaining(*at, s.lockout, now) > 0),
@@ -253,11 +309,15 @@ impl DungeonState {
             notice: self.notice.clone(),
             catalog,
             proposal,
-            completion: self.completion.as_ref().map(|c| DungeonCompletionView {
-                dungeon: c.dungeon,
-                bags: u32::from(c.bags),
-                insignias: u32::from(c.insignias),
-            }),
+            completion: self
+                .completion
+                .as_ref()
+                .filter(|_| self.hello_version == DungeonHelloVersion::Extended)
+                .map(|c| DungeonCompletionView {
+                    dungeon: c.dungeon,
+                    bags: u32::from(c.bags),
+                    insignias: u32::from(c.insignias),
+                }),
         }
     }
 
@@ -308,9 +368,7 @@ fn on_connected(In(ev): In<SessionEvent>, mut state: ResMut<DungeonState>, net: 
     if let SessionEvent::Connected { .. } = ev {
         state.reset();
         state.connected = true;
-        if state.enabled {
-            send(&net, DungeonRequest::Hello);
-        }
+        state.negotiate(&net, Instant::now());
     }
 }
 
@@ -337,12 +395,14 @@ fn on_extension(In(ev): In<SessionEvent>, mut state: ResMut<DungeonState>) {
 
 fn feed_snapshot(
     mut state: ResMut<DungeonState>,
+    net: Res<NetCommands>,
     script: Option<NonSend<UiScript>>,
     own: Query<&ObjectStore, With<SelfPlayer>>,
     areas: Option<Res<crate::area::AreaTableRes>>,
     group: Option<Res<crate::ui_party::GroupState>>,
     me: Option<Res<SelfGuid>>,
 ) {
+    state.negotiate(&net, Instant::now());
     if state.connected {
         if let Ok(own) = own.single() {
             state.level = own.0.unit_level().unwrap_or(0);
@@ -537,6 +597,7 @@ mod tests {
     fn state() -> DungeonState {
         DungeonState {
             enabled: true,
+            hello_version: DungeonHelloVersion::Extended,
             connected: true,
             available: true,
             level: 10,
@@ -566,6 +627,259 @@ mod tests {
             roulette: false,
             cta: 0,
         }
+    }
+
+    fn hello_payload(command: ClientCommand) -> Vec<u8> {
+        match command {
+            ClientCommand::KeldurnExtension {
+                channel: 1,
+                kind: 1,
+                payload,
+            } => payload,
+            _ => panic!("expected the finder hello"),
+        }
+    }
+
+    #[test]
+    fn profile_and_offline_gate_both_native_hello_versions() {
+        let now = Instant::now();
+        for (profile, offline, extended, expected) in [
+            (true, false, false, Some(1)),
+            (true, false, true, Some(2)),
+            (false, false, false, None),
+            (false, false, true, None),
+            (true, true, false, None),
+            (true, true, true, None),
+        ] {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let mut s = DungeonState::configured(profile, offline, extended);
+            s.connected = true;
+            s.negotiate(&NetCommands(tx), now);
+            assert_eq!(
+                rx.try_recv().ok().map(hello_payload),
+                expected.map(|v| vec![v])
+            );
+            assert_eq!(s.hello_attempts, u8::from(expected.is_some()));
+        }
+    }
+
+    #[test]
+    fn production_handlers_and_ui_feed_negotiate_stop_and_restart_without_a_server() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        world.insert_resource(NetCommands(tx));
+        world.insert_resource(DungeonState::configured(true, false, false));
+        let connected = || SessionEvent::Connected {
+            self_guid: 42,
+            name: "Fixture".to_owned(),
+            billing: Default::default(),
+            tutorial_flags: None,
+            addon_info: None,
+        };
+        world
+            .run_system_once_with(connected(), on_connected)
+            .unwrap();
+        assert_eq!(hello_payload(rx.try_recv().unwrap()), [1]);
+        world.run_system_once(feed_snapshot).unwrap();
+        assert!(rx.try_recv().is_err());
+        world.resource_mut::<DungeonState>().last_hello = Some(Instant::now() - HELLO_INTERVAL);
+        world.run_system_once(feed_snapshot).unwrap();
+        assert_eq!(
+            hello_payload(rx.try_recv().unwrap()),
+            [1],
+            "the production UI feed drives retries"
+        );
+
+        let incoming = |channel, payload: &[u8]| {
+            let bytes =
+                benilla_protocol::messages::keldurn_extension(channel, 101, payload).unwrap();
+            let (packet, _) = benilla_protocol::messages::parse_server_with_tail(
+                benilla_protocol::messages::opcode::MSG_LOOKING_FOR_GROUP,
+                &bytes,
+            )
+            .unwrap();
+            benilla_protocol::decode(packet).pop().unwrap()
+        };
+        for event in [incoming(3, &[0]), incoming(1, &[1])] {
+            world.run_system_once_with(event, on_extension).unwrap();
+            assert!(!world.resource::<DungeonState>().available);
+        }
+        world
+            .run_system_once_with(incoming(1, &[0]), on_extension)
+            .unwrap();
+        assert!(world.resource::<DungeonState>().available);
+        world.resource_mut::<DungeonState>().last_hello = Some(Instant::now() - HELLO_INTERVAL);
+        world.run_system_once(feed_snapshot).unwrap();
+        assert!(
+            rx.try_recv().is_err(),
+            "accepted catalog stops the production retry path"
+        );
+        for end in [
+            SessionEvent::LoggedOut,
+            SessionEvent::CharacterLoginFailed { result: 1 },
+            SessionEvent::Disconnected {
+                reason: "fixture disconnect".to_owned(),
+                end: benilla_protocol::SessionEnd::Lost,
+            },
+        ] {
+            world.run_system_once_with(end, on_end).unwrap();
+            let state = world.resource::<DungeonState>();
+            assert!(!state.connected && !state.available);
+            assert_eq!(state.hello_attempts, 0);
+            assert!(state.last_hello.is_none());
+            world
+                .run_system_once_with(connected(), on_connected)
+                .unwrap();
+            assert_eq!(hello_payload(rx.try_recv().unwrap()), [1]);
+            assert_eq!(world.resource::<DungeonState>().hello_attempts, 1);
+        }
+    }
+
+    #[test]
+    fn hello_is_immediate_then_every_fifteen_seconds_at_most_three_attempts() {
+        let now = Instant::now();
+        for extended in [false, true] {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let net = NetCommands(tx);
+            let mut s = DungeonState::configured(true, false, extended);
+            s.negotiate(&net, now);
+            assert!(rx.try_recv().is_err(), "no world connection yet");
+            s.connected = true;
+            s.negotiate(&net, now);
+            assert_eq!(
+                hello_payload(rx.try_recv().unwrap()),
+                [if extended { 2 } else { 1 }]
+            );
+            s.negotiate(&net, now + Duration::from_millis(14_999));
+            assert!(rx.try_recv().is_err());
+            s.negotiate(&net, now + HELLO_INTERVAL);
+            assert_eq!(
+                hello_payload(rx.try_recv().unwrap()),
+                [if extended { 2 } else { 1 }]
+            );
+            s.negotiate(&net, now + Duration::from_millis(29_999));
+            assert!(rx.try_recv().is_err());
+            s.negotiate(&net, now + HELLO_INTERVAL * 2);
+            assert_eq!(
+                hello_payload(rx.try_recv().unwrap()),
+                [if extended { 2 } else { 1 }]
+            );
+            assert!(s
+                .snapshot(now + Duration::from_secs(30))
+                .status_text
+                .starts_with("Waiting"));
+            assert!(s
+                .snapshot(now + Duration::from_secs(45))
+                .status_text
+                .contains("Re-enter"));
+            s.negotiate(&net, now + Duration::from_secs(300));
+            assert!(rx.try_recv().is_err());
+            assert_eq!(s.hello_attempts, 3);
+        }
+    }
+
+    #[test]
+    fn accepted_catalog_stops_retry_and_reset_restarts_negotiation_for_the_next_character() {
+        let now = Instant::now();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let net = NetCommands(tx);
+        let mut s = DungeonState::configured(true, false, false);
+        s.connected = true;
+        s.negotiate(&net, now);
+        assert_eq!(hello_payload(rx.try_recv().unwrap()), [1]);
+        s.apply(DungeonMessage::Status(DungeonStatus::default()), now);
+        s.negotiate(&net, now + HELLO_INTERVAL);
+        assert_eq!(
+            hello_payload(rx.try_recv().unwrap()),
+            [1],
+            "status alone is not the catalog"
+        );
+        s.apply(DungeonMessage::Catalog(vec![]), now + HELLO_INTERVAL);
+        s.negotiate(&net, now + HELLO_INTERVAL * 2);
+        assert!(rx.try_recv().is_err());
+        assert!(
+            s.snapshot(now).available,
+            "even an empty native catalog acknowledges availability"
+        );
+        s.reset();
+        assert!(s.enabled && !s.connected && !s.available);
+        assert_eq!(s.hello_version, DungeonHelloVersion::Legacy);
+        assert_eq!(s.hello_attempts, 0);
+        assert!(s.last_hello.is_none());
+        s.negotiate(&net, now + Duration::from_secs(100));
+        assert!(rx.try_recv().is_err());
+        s.connected = true;
+        s.negotiate(&net, now + Duration::from_secs(100));
+        assert_eq!(hello_payload(rx.try_recv().unwrap()), [1]);
+    }
+
+    #[test]
+    fn failed_hello_enqueue_consumes_one_native_attempt_without_a_tight_retry_loop() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        drop(rx);
+        let now = Instant::now();
+        let net = NetCommands(tx);
+        let mut s = DungeonState::configured(true, false, true);
+        s.connected = true;
+        s.negotiate(&net, now);
+        s.negotiate(&net, now + Duration::from_millis(1));
+        assert_eq!(s.hello_attempts, 1);
+        s.negotiate(&net, now + HELLO_INTERVAL);
+        assert_eq!(s.hello_attempts, 2);
+    }
+
+    #[test]
+    fn unavailable_status_distinguishes_profile_connection_and_negotiation() {
+        let now = Instant::now();
+        let disabled = DungeonState::configured(false, false, true);
+        assert!(disabled
+            .snapshot(now)
+            .status_text
+            .contains("disabled for this client profile"));
+        let mut s = DungeonState::configured(true, false, false);
+        assert!(s.snapshot(now).status_text.contains("Enter the world"));
+        s.connected = true;
+        assert!(s
+            .snapshot(now)
+            .status_text
+            .starts_with("Waiting for the server"));
+        s.hello_attempts = MAX_HELLO_ATTEMPTS;
+        s.last_hello = Some(now);
+        assert!(s
+            .snapshot(now + HELLO_INTERVAL)
+            .status_text
+            .contains("Re-enter the world"));
+        s.apply(DungeonMessage::Catalog(vec![]), now);
+        assert!(s.snapshot(now).status_text.contains("Choose roles"));
+    }
+
+    #[test]
+    fn legacy_catalog_enables_basic_finder_but_not_extended_travel_or_roulette() {
+        let now = Instant::now();
+        let mut s = state();
+        s.hello_version = DungeonHelloVersion::Legacy;
+        s.apply(
+            DungeonMessage::Status(DungeonStatus {
+                extended: Some(DungeonExtendedStatus {
+                    travel: true,
+                    returning: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            now,
+        );
+        let view = s.snapshot(now);
+        assert!(view.available);
+        assert!(!view.can_enter && !view.can_return);
+        assert!(!view.catalog.iter().any(|d| d.id == 0));
+        assert!(view
+            .validate(&DungeonIntent::Join {
+                roles: 4,
+                dungeons: vec![1]
+            })
+            .is_ok());
     }
 
     #[test]
