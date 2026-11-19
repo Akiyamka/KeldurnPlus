@@ -1137,6 +1137,8 @@ pub enum ServerPacket {
     WhoResults(WhoResults),
     /// `MSG_LOOKING_FOR_GROUP`'s reply (`0x4e8dc0`): up to 50 records and the total.
     LookingForGroup(LfgResults),
+    /// Keldurn's own envelope shares the stock LFG opcode, but not its body grammar.
+    KeldurnExtension(super::KeldurnExtension),
     /// `SMSG_GUILD_QUERY_RESPONSE`: a guild's name, ten rank names and tabard, cached by guild id.
     GuildQueryResponse(GuildQueryResponse),
     /// `SMSG_GUILD_ROSTER`: a complete snapshot, resent on any change: MOTD, info, ranks, members.
@@ -1652,6 +1654,7 @@ impl ServerPacket {
             ServerPacket::FriendStatus(..) => "SMSG_FRIEND_STATUS".into(),
             ServerPacket::WhoResults(..) => "SMSG_WHO".into(),
             ServerPacket::LookingForGroup(..) => "MSG_LOOKING_FOR_GROUP".into(),
+            ServerPacket::KeldurnExtension(..) => "KELDURN_EXTENSION".into(),
             ServerPacket::GuildQueryResponse(..) => "SMSG_GUILD_QUERY_RESPONSE".into(),
             ServerPacket::GuildRoster(..) => "SMSG_GUILD_ROSTER".into(),
             ServerPacket::GuildEvent(..) => "SMSG_GUILD_EVENT".into(),
