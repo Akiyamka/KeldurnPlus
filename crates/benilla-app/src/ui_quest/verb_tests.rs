@@ -349,6 +349,19 @@ fn the_escort_confirm_is_on_the_wire_before_the_next_line() {
 #[test]
 fn the_log_verbs_are_on_the_wire_before_the_next_line() {
     let mut c = Client::new(0);
+    // The accepted quest exists both in the live descriptor and in the VM's display cache.
+    {
+        let world = c.app.world_mut();
+        let mut players = world.query_filtered::<&mut ObjectStore, With<SelfPlayer>>();
+        let mut player = players.single_mut(world).expect("the active player");
+        player
+            .0
+            .merge(benilla_protocol::ObjectFields::from_pairs(&[(198, 7)]));
+        assert_eq!(
+            player.0.player_quest_log(0).map(|slot| slot.quest_id),
+            Some(7)
+        );
+    }
     {
         let mut script = c.app.world_mut().non_send_resource_mut::<UiScript>();
         let mut q = crate::ui_quest_log::fixture::quest(7, "Deliver the Message", 1);
