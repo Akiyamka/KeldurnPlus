@@ -456,8 +456,28 @@ fn keldurn_registered_prelude_handlers_queue_once_and_publish_explicit_server_ca
         app.world_mut()
             .resource_mut::<ExtraQuestLog>()
             .begin(8, true, false, cached_tutorial);
-        // These are the real registered handlers alongside AccountData's independent consumer.
+        // The headless constructor creates no IO worker. First prove the registered offline
+        // guard, then model an online session using only hosted_app's local command receiver.
         let md5 = SessionEvent::AccountDataMd5([[0; 16]; 8]);
+        crate::net::handlers::dispatch(
+            app.world_mut(),
+            vec![md5.clone(), SessionEvent::TutorialFlags(vec![0; 32])],
+        );
+        assert!(!rx
+            .try_iter()
+            .any(|c| matches!(c, ClientCommand::KeldurnExtension { channel: 3, .. })));
+        assert!(app
+            .world_mut()
+            .remove_resource::<crate::net::NetOffline>()
+            .is_some());
+        assert!(
+            matches!(
+                app.world().resource::<crate::net::NetEvents>().0.try_recv(),
+                Err(crossbeam_channel::TryRecvError::Disconnected)
+            ),
+            "removing the marker did not create an IO worker or reconnect the inbound channel"
+        );
+        // These are the real registered handlers alongside AccountData's independent consumer.
         crate::net::handlers::dispatch(app.world_mut(), vec![md5.clone(), md5.clone()]);
         let mut queued: Vec<_> = rx
             .try_iter()
