@@ -131,6 +131,13 @@ end
 local function refresh()
     if KeldurnFinderSnapshot then snapshot=KeldurnFinderSnapshot() or {} else snapshot={} end
     local ready=snapshot.available
+    if ready then
+        local offered={}
+        for _,entry in ipairs(snapshot.catalog or {}) do
+            if entry.eligible and (not snapshot.in_group or entry.id ~= 0) then offered[entry.id]=true end
+        end
+        for id in pairs(selected) do if not offered[id] then selected[id]=nil end end
+    end
     status:SetText(snapshot.status_text or (ready and "Ready" or "Waiting for the server's dungeon finder."))
     for _, role in ipairs(roles) do
         role.button:SetChecked(has(snapshot.queued and snapshot.queue_roles or roleMask,role.bit))

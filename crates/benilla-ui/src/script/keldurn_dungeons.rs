@@ -586,4 +586,44 @@ mod tests {
         }
         assert!(script.errors().is_empty(), "{:?}", script.errors());
     }
+
+    #[test]
+    fn level_or_catalog_changes_release_obsolete_local_selections() {
+        let mut script = addon();
+        let mut state = available();
+        script.set_dungeon_snapshot(state.clone());
+        script.run("SlashCmdList.KELDURNFINDER()").unwrap();
+        script.tick(0.3);
+        script
+            .run("for i=2,4 do KeldurnFinderFrame.rows[i].button:Click() end")
+            .unwrap();
+        for entry in &mut state.catalog {
+            entry.eligible = entry.id == 4;
+        }
+        script.set_dungeon_snapshot(state);
+        script.tick(0.3);
+        script
+            .run("KeldurnFinderFrame.rows[5].button:Click(); KeldurnFinderFrame.queue:Click()")
+            .unwrap();
+        assert!(script
+            .take_script_calls()
+            .contains(&ScriptCall::KeldurnDungeon(DungeonIntent::Join {
+                roles: 4,
+                dungeons: vec![4]
+            })));
+        let mut replacement = available();
+        replacement.catalog.retain(|entry| entry.id == 2);
+        script.set_dungeon_snapshot(replacement);
+        script.tick(0.3);
+        script
+            .run("KeldurnFinderFrame.rows[1].button:Click(); KeldurnFinderFrame.queue:Click()")
+            .unwrap();
+        assert!(script
+            .take_script_calls()
+            .contains(&ScriptCall::KeldurnDungeon(DungeonIntent::Join {
+                roles: 4,
+                dungeons: vec![2]
+            })));
+        assert!(script.errors().is_empty(), "{:?}", script.errors());
+    }
 }
