@@ -1,10 +1,13 @@
 //! Account session state. Tokens deliberately have no Debug/Display implementation.
 
-use std::process::{Child, Command, Output, Stdio};
+use std::future::Future;
+use std::pin::Pin;
+use std::process::Stdio;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
+use tokio::process::Command;
 use tokio::sync::Mutex;
 
 pub const ACCOUNT_ORIGIN: &str = "https://play.keldurn.com";
@@ -39,105 +42,101 @@ impl Token {
 }
 
 /// A backend is injected so fixture tests never contact a real keyring.
+pub type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 pub trait SessionStore: Send + Sync {
-    fn load(&self) -> Result<Option<Token>>;
-    fn save(&self, token: &Token) -> Result<()>;
-    fn clear(&self) -> Result<()>;
+    fn load(&self) -> StoreFuture<'_, Option<Token>>;
+    fn save<'a>(&'a self, token: &'a Token) -> StoreFuture<'a, ()>;
+    fn clear(&self) -> StoreFuture<'_, ()>;
 }
 
-/// Uses only this application's record. No secret is supplied in process arguments.
-pub struct SecretToolStore;
-
+/// Uses only this application's record. Secret children are canceled with their operation.
+pub struct SecretToolStore {
+    program: std::path::PathBuf,
+}
+impl Default for SecretToolStore {
+    fn default() -> Self {
+        Self {
+            program: "/usr/bin/secret-tool".into(),
+        }
+    }
+}
 impl SecretToolStore {
-    fn command(verb: &str) -> Command {
-        let mut command = Command::new("secret-tool");
-        command.arg(verb);
+    fn command(&self, verb: &str) -> Command {
+        let mut command = Command::new(&self.program);
+        command.kill_on_drop(true).arg(verb);
         if verb == "store" {
             command.args(["--label", "Keldurn Linux session"]);
         }
         command.args(["application", "keldurn-linux", "origin", ACCOUNT_ORIGIN]);
         command
     }
-
-    fn wait(mut child: Child) -> Result<Output> {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while child
-            .try_wait()
-            .context("waiting for session keyring")?
-            .is_none()
-        {
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                bail!("session keyring did not answer");
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        child
-            .wait_with_output()
-            .context("reading session keyring reply")
-    }
 }
-
 impl SessionStore for SecretToolStore {
-    fn load(&self) -> Result<Option<Token>> {
-        let output = Self::wait(
-            Self::command("lookup")
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .context("opening the session keyring")?,
-        )?;
-        if output.status.success() {
-            return Token::parse(
-                String::from_utf8(output.stdout)
-                    .context("invalid keyring response")?
-                    .trim(),
+    fn load(&self) -> StoreFuture<'_, Option<Token>> {
+        Box::pin(async move {
+            let output =
+                tokio::time::timeout(Duration::from_secs(60), self.command("lookup").output())
+                    .await
+                    .context("session keyring did not answer")?
+                    .context("opening the session keyring")?;
+            if output.status.success() {
+                return Token::parse(
+                    String::from_utf8(output.stdout)
+                        .context("invalid keyring response")?
+                        .trim(),
+                )
+                .map(Some);
+            }
+            if output.status.code() == Some(1) && output.stderr.is_empty() {
+                return Ok(None);
+            }
+            bail!("session keyring is unavailable or was not unlocked");
+        })
+    }
+    fn save<'a>(&'a self, token: &'a Token) -> StoreFuture<'a, ()> {
+        Box::pin(async move {
+            tokio::time::timeout(Duration::from_secs(60), async {
+                use tokio::io::AsyncWriteExt;
+                let mut child = self
+                    .command("store")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .context("opening the session keyring")?;
+                let mut input = child.stdin.take().context("opening keyring input")?;
+                input
+                    .write_all(token.expose().as_bytes())
+                    .await
+                    .context("sending session to keyring")?;
+                drop(input);
+                let status = child.wait().await.context("waiting for session keyring")?;
+                if !status.success() {
+                    bail!("session was not saved in the keyring");
+                }
+                Ok(())
+            })
+            .await
+            .context("session keyring did not answer")?
+        })
+    }
+    fn clear(&self) -> StoreFuture<'_, ()> {
+        Box::pin(async move {
+            let status = tokio::time::timeout(
+                Duration::from_secs(60),
+                self.command("clear")
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status(),
             )
-            .map(Some);
-        }
-        // libsecret reports no match as exit 1 with no diagnostic. Cancellation/error
-        // must disable persistence for this run instead of repeatedly prompting.
-        if output.status.code() == Some(1) && output.stderr.is_empty() {
-            return Ok(None);
-        }
-        bail!("session keyring is unavailable or was not unlocked");
-    }
-
-    fn save(&self, token: &Token) -> Result<()> {
-        use std::io::Write;
-        let mut child = Self::command("store")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
+            .await
+            .context("session keyring did not answer")?
             .context("opening the session keyring")?;
-        let write = child
-            .stdin
-            .take()
-            .context("opening keyring input")?
-            .write_all(token.expose().as_bytes());
-        let status = Self::wait(child)?.status;
-        write.context("sending session to keyring")?;
-        if !status.success() {
-            bail!("session was not saved in the keyring");
-        }
-        Ok(())
-    }
-
-    fn clear(&self) -> Result<()> {
-        let status = Self::wait(
-            Self::command("clear")
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .context("opening the session keyring")?,
-        )?
-        .status;
-        if !status.success() {
-            bail!("session could not be removed from the keyring");
-        }
-        Ok(())
+            if !status.success() {
+                bail!("session could not be removed from the keyring");
+            }
+            Ok(())
+        })
     }
 }
 
@@ -154,9 +153,8 @@ pub struct Session {
 
 impl Session {
     pub async fn load(store: Arc<dyn SessionStore>) -> Self {
-        let backend = Arc::clone(&store);
-        let (token, persistence) = match tokio::task::spawn_blocking(move || backend.load()).await {
-            Ok(Ok(token)) => (token, true),
+        let (token, persistence) = match store.load().await {
+            Ok(token) => (token, true),
             _ => {
                 eprintln!("Saved sign-in is unavailable; this run can continue without saving it.");
                 (None, false)
@@ -178,10 +176,7 @@ impl Session {
         if !needed {
             return Ok(());
         }
-        let store = Arc::clone(&self.store);
-        tokio::task::spawn_blocking(move || store.clear())
-            .await
-            .context("session keyring task failed")??;
+        self.store.clear().await?;
         Ok(())
     }
 
@@ -196,13 +191,11 @@ impl Session {
         if !state.persistence {
             return;
         }
-        let store = Arc::clone(&self.store);
-        let outcome = tokio::task::spawn_blocking(move || match token {
-            Some(token) => store.save(&token),
-            None => store.clear(),
-        })
-        .await;
-        if !matches!(outcome, Ok(Ok(()))) {
+        let outcome = match token {
+            Some(ref token) => self.store.save(token).await,
+            None => self.store.clear().await,
+        };
+        if outcome.is_err() {
             state.persistence = false;
             eprintln!("Sign-in was not saved; continuing with an in-memory session for this run.");
         }
@@ -244,21 +237,25 @@ pub(crate) mod tests {
         pub fail_save: bool,
     }
     impl SessionStore for MemoryStore {
-        fn load(&self) -> Result<Option<Token>> {
-            Ok(self.token.lock().unwrap().clone())
+        fn load(&self) -> StoreFuture<'_, Option<Token>> {
+            Box::pin(async move { Ok(self.token.lock().unwrap().clone()) })
         }
-        fn save(&self, token: &Token) -> Result<()> {
-            *self.writes.lock().unwrap() += 1;
-            if self.fail_save {
-                bail!("fixture failure");
-            }
-            *self.token.lock().unwrap() = Some(token.clone());
-            Ok(())
+        fn save<'a>(&'a self, token: &'a Token) -> StoreFuture<'a, ()> {
+            Box::pin(async move {
+                *self.writes.lock().unwrap() += 1;
+                if self.fail_save {
+                    bail!("fixture failure");
+                }
+                *self.token.lock().unwrap() = Some(token.clone());
+                Ok(())
+            })
         }
-        fn clear(&self) -> Result<()> {
-            *self.writes.lock().unwrap() += 1;
-            *self.token.lock().unwrap() = None;
-            Ok(())
+        fn clear(&self) -> StoreFuture<'_, ()> {
+            Box::pin(async move {
+                *self.writes.lock().unwrap() += 1;
+                *self.token.lock().unwrap() = None;
+                Ok(())
+            })
         }
     }
     pub fn token(c: char) -> Token {
@@ -301,5 +298,59 @@ pub(crate) mod tests {
         session.replace(Some(token('B'))).await;
         assert_eq!(*store.writes.lock().unwrap(), 1);
         assert!(session.token().await == Some(token('B')));
+    }
+
+    #[tokio::test]
+    async fn canceled_secret_command_is_killed_and_reaped() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "keldurn-secret-fixture-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let program = root.join("fake-secret-tool");
+        std::fs::write(
+            &program,
+            b"#!/bin/sh\nprintf '%s' \"$$\" > \"$0.pid\"\nexec /usr/bin/sleep 60\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let marker = root.join("fake-secret-tool.pid");
+        for operation in 0..3 {
+            let store = SecretToolStore {
+                program: program.clone(),
+            };
+            let task = tokio::spawn(async move {
+                match operation {
+                    0 => store.load().await.map(|_| ()),
+                    1 => store.save(&token('A')).await,
+                    _ => store.clear().await,
+                }
+            });
+            let pid = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if let Ok(text) = std::fs::read_to_string(&marker) {
+                        if let Ok(pid) = text.parse::<u32>() {
+                            break pid;
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            task.abort();
+            assert!(task.await.unwrap_err().is_cancelled());
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while std::path::Path::new(&format!("/proc/{pid}")).exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("fixture secret child was not killed/reaped");
+            std::fs::remove_file(&marker).unwrap();
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

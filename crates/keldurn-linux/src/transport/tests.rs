@@ -226,3 +226,138 @@ async fn cancellation_releases_listener_and_blocked_directions() {
     assert!(TcpStream::connect(address).await.is_err());
     server.abort();
 }
+
+#[tokio::test]
+async fn cancellation_aborts_forbidden_handshake_waiting_for_http_validation() {
+    use crate::test_support::read_request;
+    let tls = Tls::new();
+    let ws_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let base = format!("localhost:{}", ws_listener.local_addr().unwrap().port());
+    let http_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let http_origin = url::Url::parse(&format!(
+        "https://localhost:{}",
+        http_listener.local_addr().unwrap().port()
+    ))
+    .unwrap();
+    let (entered_send, entered_receive) = tokio::sync::oneshot::channel();
+    let acceptor = tls.acceptor.clone();
+    let http_server = tokio::spawn(async move {
+        let (stream, _) = http_listener.accept().await.unwrap();
+        let mut stream = acceptor.accept(stream).await.unwrap();
+        let request = read_request(&mut stream).await;
+        assert_eq!(request.target, "/api/me");
+        let _ = entered_send.send(());
+        let mut byte = [0];
+        let _ = stream.read(&mut byte).await;
+    });
+    let acceptor = tls.acceptor.clone();
+    let ws_server = tokio::spawn(async move {
+        let (stream, _) = ws_listener.accept().await.unwrap();
+        let stream = acceptor.accept(stream).await.unwrap();
+        let result = tokio_tungstenite::accept_hdr_async(
+            stream,
+            |_: &tokio_tungstenite::tungstenite::handshake::server::Request,
+             _: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                let mut response =
+                    tokio_tungstenite::tungstenite::handshake::server::ErrorResponse::new(Some(
+                        "fixture denial".into(),
+                    ));
+                *response.status_mut() = reqwest::StatusCode::FORBIDDEN;
+                Err(response)
+            },
+        )
+        .await;
+        assert!(result.is_err());
+    });
+    let session = Session::load(Arc::new(MemoryStore::default())).await;
+    session.replace(Some(token('A'))).await;
+    let mut config = configuration(session.clone(), &base, &tls);
+    config.session_validator = AuthClient::fixture(session.clone(), http_origin, tls.http.clone());
+    let bound = BoundBridges::bind().unwrap();
+    let address = bound.login_addr;
+    let bridges = bound.start(session.clone(), config).unwrap();
+    let _tcp = TcpStream::connect(address).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), entered_receive)
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::task::spawn_blocking(move || drop(bridges)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(session.token().await == Some(token('A')));
+    ws_server.await.unwrap();
+    http_server.abort();
+}
+
+#[tokio::test]
+async fn cancellation_aborts_rotation_store_and_waiting_session_lock() {
+    use crate::session::{SessionStore, StoreFuture, Token};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct BlockingStore {
+        entered: tokio::sync::Notify,
+        canceled: Arc<AtomicBool>,
+    }
+    struct CancelMarker(Arc<AtomicBool>);
+    impl Drop for CancelMarker {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    impl SessionStore for BlockingStore {
+        fn load(&self) -> StoreFuture<'_, Option<Token>> {
+            Box::pin(async { Ok(Some(token('A'))) })
+        }
+        fn save<'a>(&'a self, _: &'a Token) -> StoreFuture<'a, ()> {
+            Box::pin(async move {
+                let _marker = CancelMarker(self.canceled.clone());
+                self.entered.notify_one();
+                std::future::pending().await
+            })
+        }
+        fn clear(&self) -> StoreFuture<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+    let tls = Tls::new();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let base = format!("localhost:{}", listener.local_addr().unwrap().port());
+    let acceptor = tls.acceptor.clone();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let stream = acceptor.accept(stream).await.unwrap();
+        let mut ws=tokio_tungstenite::accept_hdr_async(stream,|_:&tokio_tungstenite::tungstenite::handshake::server::Request,mut response:tokio_tungstenite::tungstenite::handshake::server::Response|{
+            response.headers_mut().insert("Set-Cookie",format!("wr_session={}",token('B').expose()).parse().unwrap());Ok(response)
+        }).await.unwrap();
+        let _ = ws.next().await;
+    });
+    let store = Arc::new(BlockingStore {
+        entered: tokio::sync::Notify::new(),
+        canceled: Arc::new(AtomicBool::new(false)),
+    });
+    let session = Session::load(store.clone()).await;
+    let bound = BoundBridges::bind().unwrap();
+    let address = bound.login_addr;
+    let world = bound.world_addr;
+    let bridges = bound
+        .start(session.clone(), configuration(session, &base, &tls))
+        .unwrap();
+    let _first = TcpStream::connect(address).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), store.entered.notified())
+        .await
+        .unwrap();
+    let _second = TcpStream::connect(world).await.unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::task::spawn_blocking(move || drop(bridges)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(store.canceled.load(Ordering::SeqCst));
+    server.abort();
+}
+

@@ -64,7 +64,7 @@ fn launch() -> Result<()> {
             .enable_all()
             .build()?;
         runtime.block_on(async {
-            let session = Session::load(Arc::new(SecretToolStore)).await;
+            let session = Session::load(Arc::new(SecretToolStore::default())).await;
             let client = AuthClient::production(session.clone())?;
             if args.logout {
                 client.logout().await?;

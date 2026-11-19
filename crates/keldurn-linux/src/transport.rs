@@ -163,7 +163,17 @@ async fn accept_loop(
             Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
         }
     }
-    while tasks.join_next().await.is_some() {}
+    // Give active duplex tasks a short opportunity to close cleanly. A task can
+    // also be awaiting session persistence or an HTTP validation, so draining
+    // alone is not cancellation: abort every remaining lifecycle after the grace.
+    let drained = tokio::time::timeout(Duration::from_millis(100), async {
+        while tasks.join_next().await.is_some() {}
+    })
+    .await;
+    if drained.is_err() {
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
+    }
 }
 
 async fn relay(
