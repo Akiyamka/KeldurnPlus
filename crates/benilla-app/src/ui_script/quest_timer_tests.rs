@@ -41,6 +41,51 @@ fn quest(id: u32, title: &str, timer: u32) -> LogQuest {
     q
 }
 
+#[test]
+fn keldurn_owned_quest_ui_counts_negotiated_capacity_and_allocates_all_timer_rows() {
+    let _data = benilla_formats::wow_data_or_skip!();
+    let mut s = harness();
+    load_xml(&s, "FrameXMLFixes.xml");
+    s.set_server_unix_time(1_000_000.0);
+    let quests: Vec<_> = (0..40)
+        .map(|i| quest(1000 + i, &format!("Local quest {i:02}"), 1_000_120))
+        .collect();
+    for q in &quests {
+        s.seed_quest_record(q.id, q.record.clone());
+    }
+    let stock = std::array::from_fn(|i| quests[i].slot);
+    let extra = std::array::from_fn(|i| quests[20 + i].slot);
+    s.set_quest_log_player(true);
+    s.set_unified_quest_slots(
+        benilla_ui::script::QuestLogSlotsView::extended(stock, extra, 40).unwrap(),
+    );
+    s.quest_log_changed();
+    assert_eq!(s.eval::<i64>("return MAX_QUESTLOG_QUESTS").unwrap(), 40);
+    assert_eq!(s.eval::<i64>("return MAX_QUESTS").unwrap(), 40);
+    assert!(shown(&s, "QuestTimer40"));
+    assert_eq!(s.eval::<i64>("return QuestTimer40:GetID()").unwrap(), 40);
+    assert!(s
+        .eval::<bool>(
+            "return QuestLogQuestCount:GetText() == format(QUEST_LOG_COUNT_TEMPLATE, 40, 40)"
+        )
+        .unwrap());
+
+    // A smaller view clears the old rows through the retained pool, without changing slots.
+    s.set_unified_quest_slots(
+        benilla_ui::script::QuestLogSlotsView::extended(stock, extra, 20).unwrap(),
+    );
+    s.quest_log_changed();
+    assert_eq!(s.eval::<i64>("return MAX_QUESTLOG_QUESTS").unwrap(), 20);
+    assert_eq!(s.eval::<i64>("return MAX_QUESTS").unwrap(), 40);
+    assert!(!shown(&s, "QuestTimer21"));
+    assert!(!shown(&s, "QuestTimer40"));
+    assert!(s
+        .eval::<bool>(
+            "return QuestLogQuestCount:GetText() == format(QUEST_LOG_COUNT_TEMPLATE, 20, 20)"
+        )
+        .unwrap());
+}
+
 fn shown(s: &UiScript, frame: &str) -> bool {
     s.eval::<bool>(&format!("return {frame}:IsShown()"))
         .unwrap()
