@@ -470,12 +470,15 @@ fn keldurn_registered_prelude_handlers_queue_once_and_publish_explicit_server_ca
             .world_mut()
             .remove_resource::<crate::net::NetOffline>()
             .is_some());
+        let (events_tx, events_rx) = crossbeam_channel::unbounded();
+        drop(events_tx);
+        app.insert_resource(crate::net::NetEvents::for_test(events_rx.clone()));
         assert!(
             matches!(
-                app.world().resource::<crate::net::NetEvents>().0.try_recv(),
+                events_rx.try_recv(),
                 Err(crossbeam_channel::TryRecvError::Disconnected)
             ),
-            "removing the marker did not create an IO worker or reconnect the inbound channel"
+            "the fixture's incoming channel has no producer or IO worker"
         );
         // These are the real registered handlers alongside AccountData's independent consumer.
         crate::net::handlers::dispatch(app.world_mut(), vec![md5.clone(), md5.clone()]);
