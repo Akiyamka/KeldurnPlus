@@ -1,6 +1,6 @@
-//! The vanilla patch chain: a priority-ordered set of MPQ archives, read through `benilla-mpq`. A
-//! read resolves a name to the highest-priority archive holding it, so a patch wins; base archives
-//! carry no `(listfile)`, so resolution is by name hash.
+//! Game resources: the vanilla MPQ patch chain or a pinned Keldurn local content manifest.
+//! MPQ reads resolve to the highest-priority archive holding a name; object-store reads resolve
+//! the same virtual names to complete files already installed by Keldurn's launcher.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -8,7 +8,7 @@ use std::path::Path;
 use anyhow::{anyhow, bail, Context, Result};
 use benilla_mpq::Archive;
 
-use crate::{Locale, VANILLA_BASE_ORDER};
+use crate::{content_store::ContentStore, Locale, ResolvedFile, VANILLA_BASE_ORDER};
 
 /// One entry from a chain listing: an internal path and its uncompressed size.
 pub struct ChainEntry {
@@ -16,10 +16,12 @@ pub struct ChainEntry {
     pub size: u64,
 }
 
-/// A priority-ordered patch chain of MPQ archives (`Send + Sync`; reads are `&self` and lock-free).
+/// A game-resource source; reads are shared and lock-free.
 pub struct Chain {
     /// Ascending priority: later archives win.
     archives: Vec<Archive>,
+    /// Keldurn's local object store, selected instead of MPQ archives.
+    content_store: Option<ContentStore>,
     /// The locale the chain's `Wow.ini` names, read once at open as start-up reads it once.
     locale: Locale,
 }
@@ -146,13 +148,28 @@ fn upscale_order(dir: &Path) -> Vec<std::path::PathBuf> {
 }
 
 impl Chain {
-    /// Open a `Data` directory's archives in [`mount_order`], or a single `.MPQ` file.
+    /// Open a Keldurn object store, a vanilla Data directory, or a single MPQ file.
     ///
     /// Deviation: an archive that fails to open is an error. In 1.12.1 a failed base archive is
     /// fatal (Error #134: `0x4038ea` → `0x64d0e0` → `0x64cfa0` → `0x64cc80`, `ExitProcess`) and
     /// only a failing patch archive is skipped, silently; benilla fails on that too, because a
     /// skipped corrupt archive surfaces only as missing files far downstream.
     pub fn open(path: &Path) -> Result<Self> {
+        if path.is_dir()
+            && path
+                .join(crate::content_store::ACTIVE)
+                .try_exists()
+                .with_context(|| format!("checking resource manifest in {}", path.display()))?
+        {
+            let mut chain = Self {
+                archives: Vec::new(),
+                content_store: Some(ContentStore::open(path)?),
+                locale: Locale::default(),
+            };
+            chain.locale = crate::wow_ini::client_locale(&chain);
+            UPSCALE_ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
+            return Ok(chain);
+        }
         let mut archives = Vec::new();
         if path.is_dir() {
             let mut names: Vec<String> = std::fs::read_dir(path)
@@ -189,6 +206,7 @@ impl Chain {
         }
         let mut chain = Self {
             archives,
+            content_store: None,
             locale: Locale::default(),
         };
         chain.locale = crate::wow_ini::client_locale(&chain);
@@ -217,6 +235,9 @@ impl Chain {
 
     /// Whether `name` (`/` or `\`, any case) is a readable file, not a delete marker.
     pub fn contains(&self, name: &str) -> bool {
+        if let Some(store) = &self.content_store {
+            return store.contains(name);
+        }
         self.resolve(name)
             .is_some_and(|a| !a.is_delete_marker(name))
     }
@@ -237,22 +258,38 @@ impl Chain {
         self.archives.iter().any(|a| is_upscale_archive(a.path()))
     }
 
-    /// The path of the archive `name` resolves to, for debugging and extraction.
+    /// The backing archive or object path, for debugging and extraction.
     pub fn find_file_archive(&self, name: &str) -> Option<&Path> {
+        if let Some(store) = &self.content_store {
+            return store.path(name);
+        }
         self.resolve(name).map(|a| a.path())
     }
 
-    /// Read a file by internal path (`/` or `\`) from its winning archive.
+    /// The pinned object-store manifest, or None for an MPQ chain.
+    pub fn manifest_path(&self) -> Option<&Path> {
+        self.content_store.as_ref().map(ContentStore::manifest)
+    }
+
+    /// Resolve without I/O: callers can release their chain lock before reading or opening.
+    pub fn file_for(&self, name: &str) -> Result<ResolvedFile> {
+        if let Some(store) = &self.content_store {
+            return store.resolve(name);
+        }
+        ResolvedFile::mpq(self.archive_for(name)?, name)
+    }
+
+    /// Read a file by internal path (`/` or `\`) from its selected source.
     pub fn read(&self, name: &str) -> Result<Vec<u8>> {
-        let archive = self.archive_for(name)?;
-        archive
-            .read_file(name)
-            .with_context(|| format!("reading {name} from {}", archive.path().display()))
+        self.file_for(name)?.read()
     }
 
     /// The archive `name` reads from, as a cheap handle: a caller holding the chain behind a lock
     /// looks the file up under it and reads (`Archive::open_file`) after releasing it. No I/O.
     pub fn archive_for(&self, name: &str) -> Result<Archive> {
+        if self.content_store.is_some() {
+            bail!("resource {name} belongs to a local object store; use file_for to open it");
+        }
         let archive = self
             .resolve(name)
             .ok_or_else(|| anyhow!("file not in patch chain: {name}"))?;
@@ -275,6 +312,9 @@ impl Chain {
     /// (most of `texture.MPQ`) is readable by name but not listed. Unions every archive's
     /// `(listfile)`, as each names only its own files; sizes come from the winning archive.
     pub fn list(&self) -> Result<Vec<ChainEntry>> {
+        if let Some(store) = &self.content_store {
+            return Ok(store.list());
+        }
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for archive in &self.archives {
@@ -315,6 +355,9 @@ impl Chain {
     /// never written (`0x648e85`-`0x648ea0`, `SMemAlloc` without the zero flag), so which arm
     /// reads it is not fixed by the bytes.
     pub fn enumerate_archive_files(&self, prefix: &str) -> Vec<String> {
+        if let Some(store) = &self.content_store {
+            return store.enumerate(prefix);
+        }
         let named = |a: &&Archive, name: &str| {
             a.path()
                 .file_name()
@@ -522,6 +565,33 @@ mod tests {
 
     fn owned(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn resolved_mpq_files_keep_stream_and_whole_file_reads() {
+        use std::io::{Read, Seek, SeekFrom};
+        let path = std::env::temp_dir().join(format!(
+            "benilla-chain-stream-{}-{:?}.MPQ",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::write(&path, fixture_mpq(&[("Sound\\Example.wav", b"0123456789")])).unwrap();
+        let chain = Chain::open(&path).unwrap();
+        let resolved = chain.file_for("Sound\\Example.wav").unwrap();
+        assert_eq!(resolved.size(), 10);
+        assert_eq!(resolved.sha256(), None);
+        assert_eq!(resolved.path(), path);
+        assert_eq!(resolved.read().unwrap(), b"0123456789");
+        let mut stream = resolved.open().unwrap();
+        assert_eq!(stream.size(), 10);
+        stream.seek(SeekFrom::Start(6)).unwrap();
+        let mut rest = Vec::new();
+        stream.read_to_end(&mut rest).unwrap();
+        assert_eq!(rest, b"6789");
+        drop(stream);
+        drop(resolved);
+        drop(chain);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

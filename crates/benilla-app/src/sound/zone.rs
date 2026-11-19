@@ -878,10 +878,10 @@ fn poll_bed_open(zone: &mut ZoneAudio) -> Option<OpenedBed> {
 /// loop bit, and loop count −1 (`0x458900` → `0x7a5620` → `0x7a54d0`, `0x7a5592`), reading
 /// through its MPQ file callbacks. The chain's lock covers the archive lookup alone.
 fn open_bed(chain: &Mutex<Chain>, path: &str) -> anyhow::Result<StreamingSoundData<FromFileError>> {
-    let archive = chain.lock_recover().archive_for(path)?;
-    let file = archive
-        .open_file(path)
-        .with_context(|| format!("opening {path} in {}", archive.path().display()))?;
+    let source = chain.lock_recover().file_for(path)?;
+    let file = source
+        .open()
+        .with_context(|| format!("opening {path} in {}", source.path().display()))?;
     let len = file.size();
     Ok(mixer::stream_from_source(file, len)?.loop_region(..))
 }
