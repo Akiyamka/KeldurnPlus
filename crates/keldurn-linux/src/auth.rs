@@ -379,6 +379,97 @@ async fn read_callback(stream: &mut TcpStream, state: &str, origin: &str) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::tests::{token, MemoryStore};
+    use crate::test_support::{read_request, reply, Request, Tls};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    };
+
+    struct Fixture {
+        origin: Url,
+        client: reqwest::Client,
+        task: tokio::task::JoinHandle<()>,
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+    async fn fixture(
+        handler: impl Fn(Request) -> (u16, Vec<String>, Vec<u8>) + Send + Sync + 'static,
+    ) -> Fixture {
+        let tls = Tls::new();
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let origin = Url::parse(&format!(
+            "https://localhost:{}",
+            listener.local_addr().unwrap().port()
+        ))
+        .unwrap();
+        let handler = Arc::new(handler);
+        let acceptor = tls.acceptor;
+        let task = tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let acceptor = acceptor.clone();
+                let handler = handler.clone();
+                tokio::spawn(async move {
+                    let mut stream = acceptor.accept(stream).await.unwrap();
+                    let request = read_request(&mut stream).await;
+                    let (status, cookies, body) = handler(request);
+                    reply(&mut stream, status, &cookies, &body).await;
+                });
+            }
+        });
+        Fixture {
+            origin,
+            client: tls.http,
+            task,
+        }
+    }
+    fn admission_body() -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({"user":"fixture-user","pass":"fixture-password","realm":"Keldurn","faction_admission_mask":3,"recommended_faction":"alliance","account_faction":null,"quest_history":[],"keldurn_dungeons_client_enable":true})).unwrap()
+    }
+    struct NoBrowser;
+    impl Browser for NoBrowser {
+        fn open(&self, _: Url) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> {
+            panic!("fixture must not open browser");
+        }
+    }
+    struct CallbackBrowser {
+        http: reqwest::Client,
+        origin: Url,
+        calls: Arc<AtomicUsize>,
+        authorize: Arc<Mutex<Option<Url>>>,
+    }
+    impl Browser for CallbackBrowser {
+        fn open(&self, url: Url) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                let query = url.query_pairs().collect::<BTreeMap<_, _>>();
+                assert_eq!(query["client_id"], "keldurn-desktop");
+                assert_eq!(query["response_type"], "code");
+                assert_eq!(query["code_challenge_method"], "S256");
+                assert_eq!(query["state"].len(), 43);
+                assert_eq!(query["code_challenge"].len(), 43);
+                let mut callback = Url::parse(&query["redirect_uri"]).unwrap();
+                callback.query_pairs_mut().extend_pairs([
+                    ("state", query["state"].as_ref()),
+                    ("iss", self.origin.origin().ascii_serialization().as_str()),
+                    ("code", token('C').expose()),
+                ]);
+                *self.authorize.lock().unwrap() = Some(url);
+                let client = self.http.clone();
+                tokio::spawn(async move {
+                    let response = client.get(callback).send().await.unwrap();
+                    assert_eq!(response.status(), 200);
+                });
+                Ok(())
+            })
+        }
+    }
 
     #[test]
     fn callback_validates_state_issuer_code_and_duplicates() {
@@ -396,5 +487,169 @@ mod tests {
         )
         .is_err());
         assert!(callback_code(&good.replace(&code, "bad"), "s", ACCOUNT_ORIGIN).is_err());
+    }
+
+    #[tokio::test]
+    async fn saved_session_is_reused_and_rotated_before_game_admission() {
+        let server = fixture(|request| {
+            assert_eq!(request.method, "GET");
+            assert_eq!(request.header("User-Agent"), Some("Keldurn-Native/0.1"));
+            assert_eq!(request.header("X-Requested-With"), Some("keldurn"));
+            match request.target.as_str() {
+                "/api/me" => {
+                    assert_eq!(request.header("Cookie"), Some(token('A').cookie().as_str()));
+                    (
+                        200,
+                        vec![format!("wr_session={}; HttpOnly", token('B').expose())],
+                        b"{}".to_vec(),
+                    )
+                }
+                "/api/play" => {
+                    assert_eq!(request.header("Cookie"), Some(token('B').cookie().as_str()));
+                    (
+                        200,
+                        vec![format!("wr_session={}", token('C').expose())],
+                        admission_body(),
+                    )
+                }
+                _ => panic!("unexpected request"),
+            }
+        })
+        .await;
+        let store = Arc::new(MemoryStore {
+            token: Mutex::new(Some(token('A'))),
+            ..Default::default()
+        });
+        let session = Session::load(store.clone()).await;
+        let client = AuthClient::fixture(
+            session.clone(),
+            server.origin.clone(),
+            server.client.clone(),
+        );
+        let admission = client.admission(&NoBrowser).await.unwrap();
+        assert_eq!(admission.user, "fixture-user");
+        assert!(admission
+            .metadata
+            .contains_key("keldurn_dungeons_client_enable"));
+        assert!(store.token.lock().unwrap().as_ref() == Some(&token('C')));
+    }
+
+    #[tokio::test]
+    async fn first_login_pkce_callback_and_token_form_match_native_contract() {
+        let authorized = Arc::new(Mutex::new(None::<Url>));
+        let observed = authorized.clone();
+        let server=fixture(move|request| match request.target.as_str() {
+            "/api/native/token"=>{
+                assert_eq!(request.method,"POST");assert_eq!(request.header("User-Agent"),Some("Keldurn-Desktop/0.1"));assert_eq!(request.header("Content-Type"),Some("application/x-www-form-urlencoded"));assert!(request.header("Cookie").is_none());
+                let form=url::form_urlencoded::parse(&request.body).collect::<BTreeMap<_,_>>();
+                let authorize=observed.lock().unwrap().clone().unwrap();let query=authorize.query_pairs().collect::<BTreeMap<_,_>>();
+                assert_eq!(form.len(),5);assert_eq!(form["grant_type"],"authorization_code");assert_eq!(form["client_id"],"keldurn-desktop");assert_eq!(form["redirect_uri"],query["redirect_uri"]);assert_eq!(form["code"],token('C').expose());assert_eq!(form["code_verifier"].len(),43);
+                assert_eq!(URL_SAFE_NO_PAD.encode(Sha256::digest(form["code_verifier"].as_bytes())),query["code_challenge"]);
+                (200,vec![],serde_json::to_vec(&serde_json::json!({"token_type":"KeldurnSession","session_token":token('A').expose()})).unwrap())
+            },
+            "/api/me"=>(200,vec![],b"{}".to_vec()),"/api/play"=>(200,vec![],admission_body()),_=>panic!("unexpected request")
+        }).await;
+        let store = Arc::new(MemoryStore::default());
+        let session = Session::load(store.clone()).await;
+        let browser = CallbackBrowser {
+            http: server.client.clone(),
+            origin: server.origin.clone(),
+            calls: Arc::new(AtomicUsize::new(0)),
+            authorize: authorized,
+        };
+        AuthClient::fixture(session, server.origin.clone(), server.client.clone())
+            .admission(&browser)
+            .await
+            .unwrap();
+        assert_eq!(browser.calls.load(Ordering::SeqCst), 1);
+        assert!(store.token.lock().unwrap().as_ref() == Some(&token('A')));
+    }
+
+    #[tokio::test]
+    async fn network_or_temporary_failure_does_not_clear_session_or_open_browser() {
+        let server = fixture(|_| (503, vec![], b"unavailable".to_vec())).await;
+        let store = Arc::new(MemoryStore {
+            token: Mutex::new(Some(token('A'))),
+            ..Default::default()
+        });
+        let session = Session::load(store.clone()).await;
+        let client = AuthClient::fixture(
+            session.clone(),
+            server.origin.clone(),
+            server.client.clone(),
+        );
+        let error = client.admission(&NoBrowser).await.err().unwrap();
+        assert!(!error.is::<InvalidSession>());
+        assert!(session.token().await == Some(token('A')));
+        let dead = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = dead.local_addr().unwrap();
+        drop(dead);
+        let client = AuthClient::fixture(
+            session.clone(),
+            Url::parse(&format!("https://localhost:{}", address.port())).unwrap(),
+            server.client.clone(),
+        );
+        assert!(client.admission(&NoBrowser).await.is_err());
+        assert!(store.token.lock().unwrap().as_ref() == Some(&token('A')));
+        assert_eq!(*store.writes.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn logout_uses_post_204_and_clears_only_own_session() {
+        let server = fixture(|request| {
+            assert_eq!(request.target, "/api/native/logout");
+            assert_eq!(request.method, "POST");
+            (204, vec!["wr_session=; Max-Age=0".into()], vec![])
+        })
+        .await;
+        let store = Arc::new(MemoryStore {
+            token: Mutex::new(Some(token('A'))),
+            ..Default::default()
+        });
+        let session = Session::load(store.clone()).await;
+        AuthClient::fixture(
+            session.clone(),
+            server.origin.clone(),
+            server.client.clone(),
+        )
+        .logout()
+        .await
+        .unwrap();
+        assert!(session.token().await.is_none());
+        assert!(store.token.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn malformed_admission_is_not_logged_or_treated_as_expired_session() {
+        let server = fixture(|request| {
+            if request.target == "/api/me" {
+                (200, vec![], b"{}".to_vec())
+            } else {
+                (
+                    200,
+                    vec![],
+                    br#"{"pass":"fixture-secret-not-for-logs"}"#.to_vec(),
+                )
+            }
+        })
+        .await;
+        let session = Session::load(Arc::new(MemoryStore {
+            token: Mutex::new(Some(token('A'))),
+            ..Default::default()
+        }))
+        .await;
+        let error = AuthClient::fixture(
+            session.clone(),
+            server.origin.clone(),
+            server.client.clone(),
+        )
+        .admission(&NoBrowser)
+        .await
+        .err()
+        .unwrap();
+        assert!(!format!("{error:#}").contains("fixture-secret-not-for-logs"));
+        assert!(session.token().await == Some(token('A')));
     }
 }
