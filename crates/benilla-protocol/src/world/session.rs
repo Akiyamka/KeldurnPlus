@@ -318,15 +318,12 @@ impl WorldSession {
             let Some(packet) = self.recv_parsed()? else {
                 continue;
             };
-            match packet {
-                ServerPacket::CharEnum { characters, failed } => {
-                    self.link.roster_races = characters.iter().map(|c| (c.guid, c.race)).collect();
-                    if failed {
-                        return Err(super::CharListFailed.into());
-                    }
-                    return Ok(characters);
+            if let ServerPacket::CharEnum { characters, failed } = packet {
+                self.link.roster_races = characters.iter().map(|c| (c.guid, c.race)).collect();
+                if failed {
+                    return Err(super::CharListFailed.into());
                 }
-                _ => {} // `recv` already retained pre-world readiness metadata.
+                return Ok(characters);
             }
         }
     }
