@@ -3,6 +3,7 @@
 //! otherwise interpret `KLDN` as a clamped player count.
 
 pub mod dungeons;
+pub mod quests;
 
 use std::io;
 
