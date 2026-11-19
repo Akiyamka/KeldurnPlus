@@ -55,6 +55,8 @@ pub struct WorldSession {
     chat_language: u32,
     /// `SMSG_TUTORIAL_FLAGS` when it lands during the handshake rather than in the world stream.
     tutorial_flags: Option<Vec<u8>>,
+    /// A valid digest packet read before entering the world; no settings payload is retained.
+    account_data_md5_observed: bool,
     /// The `SMSG_GUILD_QUERY_RESPONSE`s read at character select, until
     /// [`Self::take_guild_answers`].
     guild_answers: Vec<messages::GuildQueryResponse>,
@@ -164,6 +166,7 @@ impl WorldSession {
             traffic,
             chat_language: messages::LANGUAGE_COMMON,
             tutorial_flags: None,
+            account_data_md5_observed: false,
             guild_answers: Vec::new(),
         };
 
@@ -229,6 +232,12 @@ impl WorldSession {
         self.tutorial_flags.take()
     }
 
+    /// Consume the pre-world digest observation for this character's readiness handoff.
+    /// The next character on a rejoined link starts with no observation.
+    pub fn take_account_data_md5_observed(&mut self) -> bool {
+        std::mem::take(&mut self.account_data_md5_observed)
+    }
+
     /// Set the socket's read timeout; `None` makes reads block.
     pub fn set_read_timeout(&self, timeout: Option<std::time::Duration>) -> Result<()> {
         self.stream
@@ -246,6 +255,8 @@ impl WorldSession {
         // `SMSG_ADDON_INFO` can reach any of the handshake's read loops, so it is caught here.
         match &packet {
             ServerPacket::AddonInfo { records } => self.link.addon_info = Some(records.clone()),
+            ServerPacket::TutorialFlags(flags) => self.tutorial_flags = Some(flags.bytes.clone()),
+            ServerPacket::AccountDataMd5(_) => self.account_data_md5_observed = true,
             // So can a guild's answer, which is no reply to any of them (`0x555290`).
             ServerPacket::GuildQueryResponse(answer) => self.guild_answers.push(answer.clone()),
             // Deviation: benilla runs no Warden module and answers nothing, because the answers
@@ -315,7 +326,7 @@ impl WorldSession {
                     }
                     return Ok(characters);
                 }
-                other => self.note_stray(other),
+                _ => {} // `recv` already retained pre-world readiness metadata.
             }
         }
     }
@@ -335,9 +346,7 @@ impl WorldSession {
         match peeked {
             Ok(0) => bail!("world stream closed: the server ended the connection"),
             Ok(_) => {
-                if let Some(packet) = self.recv_parsed()? {
-                    self.note_stray(packet);
-                }
+                self.recv_parsed()?;
                 Ok(())
             }
             Err(e)
@@ -349,15 +358,6 @@ impl WorldSession {
                 Ok(())
             }
             Err(e) => Err(anyhow!("world stream closed: {e}")),
-        }
-    }
-
-    /// A packet at character select that is not the answer being waited for: the tutorial bank
-    /// is kept for the world entry when the server sends it this early; the account-data, cache
-    /// and Warden packets the server interleaves here are skipped.
-    fn note_stray(&mut self, packet: ServerPacket) {
-        if let ServerPacket::TutorialFlags(flags) = packet {
-            self.tutorial_flags = Some(flags.bytes);
         }
     }
 
@@ -945,6 +945,7 @@ impl WorldSession {
             traffic: writer.traffic,
             chat_language: writer.chat_language,
             tutorial_flags: None,
+            account_data_md5_observed: false,
             guild_answers: Vec::new(),
         };
         session
@@ -975,3 +976,6 @@ impl WorldSession {
         bail!("timed out waiting for SMSG_LOGOUT_COMPLETE")
     }
 }
+
+#[cfg(test)]
+mod tests;

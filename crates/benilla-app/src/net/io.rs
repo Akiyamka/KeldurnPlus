@@ -1073,6 +1073,7 @@ fn world(
 
             let billing = session.billing();
             let tutorial_flags = session.take_tutorial_flags();
+            let account_data_md5_observed = session.take_account_data_md5_observed();
             // `SMSG_ADDON_INFO` carries no names, so it is paired back against the block we sent. No
             // reply means no AddOn index space at all, carried as `None`. The link's one reply
             // answers every login on it.
@@ -1106,6 +1107,14 @@ fn world(
                     addon_info,
                 })
                 .is_err()
+            {
+                return Ok(WorldEnd::Cycle(Cycle::Exit));
+            }
+            // Readiness only: do not replay a previous digest payload into settings handlers.
+            if account_data_md5_observed
+                && events_tx
+                    .send(SessionEvent::AccountDataMd5Observed)
+                    .is_err()
             {
                 return Ok(WorldEnd::Cycle(Cycle::Exit));
             }
