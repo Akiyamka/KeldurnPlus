@@ -2,4 +2,5 @@
 ## Title: Keldurn Finder
 ## Notes: Desktop dungeon queue and server travel controls.
 ## DefaultState: enabled
+## SavedVariablesPerCharacter: KeldurnFinderMinimapAngle
 KeldurnFinder.lua

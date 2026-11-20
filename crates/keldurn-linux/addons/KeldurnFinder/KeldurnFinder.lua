@@ -184,10 +184,64 @@ local function refresh()
         notice:SetText("Completed: "..name(c.dungeon).."\nBags: "..(c.bags or 0).." · Insignias: "..(c.insignias or 0))
     end
 end
-local launcher=button(UIParent,"Dungeons",-140,-210,112,function()
+local function toggle()
     if frame:IsShown() then frame:Hide() else frame:Show(); refresh() end
-end)
-launcher:ClearAllPoints(); launcher:SetPoint("TOPRIGHT",UIParent,"TOPRIGHT",-24,-210)
+end
+-- Minimap entry point, as native Keldurn's KeldurnLFGMinimapButton (rune icon, tracking
+-- border, green while searching). Dragging moves it around the minimap rim; the angle is
+-- saved per character.
+local minimapButton
+if Minimap then
+    local defaultAngle=-150
+    minimapButton=CreateFrame("Button","KeldurnFinderMinimapButton",Minimap)
+    local m=minimapButton
+    m:SetWidth(33); m:SetHeight(33)
+    m:SetFrameStrata("LOW"); m:SetFrameLevel(Minimap:GetFrameLevel()+8)
+    m:EnableMouse(true); m:SetMovable(true)
+    m.icon=m:CreateTexture(nil,"ARTWORK")
+    m.icon:SetTexture("Interface\\Icons\\INV_Misc_Rune_06")
+    m.icon:SetWidth(18); m.icon:SetHeight(18)
+    m.icon:SetPoint("TOPLEFT",m,"TOPLEFT",7,-6)
+    m.border=m:CreateTexture(nil,"OVERLAY")
+    m.border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+    m.border:SetWidth(52); m.border:SetHeight(52)
+    m.border:SetPoint("TOPLEFT",m,"TOPLEFT",0,0)
+    m:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+    local function place()
+        local a=math.rad(KeldurnFinderMinimapAngle or defaultAngle)
+        m:ClearAllPoints()
+        m:SetPoint("CENTER",Minimap,"CENTER",-80*math.cos(a),80*math.sin(a))
+    end
+    place()
+    local dragger=CreateFrame("Frame",nil,m)
+    dragger:Hide()
+    dragger:SetScript("OnUpdate",function()
+        local mx,my=Minimap:GetCenter()
+        if not mx then return end
+        local scale=Minimap:GetEffectiveScale()
+        local cx,cy=GetCursorPosition()
+        KeldurnFinderMinimapAngle=math.deg(math.atan2(cy/scale-my,mx-cx/scale))
+        place()
+    end)
+    m:RegisterForDrag("LeftButton")
+    m:SetScript("OnDragStart",function() this:LockHighlight(); dragger:Show() end)
+    m:SetScript("OnDragStop",function() this:UnlockHighlight(); dragger:Hide() end)
+    m:RegisterForClicks("LeftButtonUp")
+    m:SetScript("OnClick",toggle)
+    m:SetScript("OnEnter",function()
+        GameTooltip:SetOwner(this,"ANCHOR_BOTTOMLEFT")
+        GameTooltip:SetText("Dungeon Finder")
+        if snapshot.status_text then GameTooltip:AddLine(snapshot.status_text,1,1,1,1) end
+        GameTooltip:AddLine("Click to open. Drag to move.",.7,.7,.7)
+        GameTooltip:Show()
+    end)
+    m:SetScript("OnLeave",function() GameTooltip:Hide() end)
+    -- Saved variables arrive after this file runs (ADDON_LOADED), so place it again then.
+    m:RegisterEvent("ADDON_LOADED")
+    m:SetScript("OnEvent",function()
+        if arg1=="KeldurnFinder" then place(); this:UnregisterEvent("ADDON_LOADED") end
+    end)
+end
 local ticker=CreateFrame("Frame")
 local countElapsed=0
 frame:SetScript("OnShow",function()
@@ -200,9 +254,13 @@ ticker:SetScript("OnUpdate",function()
         countElapsed=countElapsed+arg1
         if countElapsed >= 10 then countElapsed=0; request("counts") end
     end
-    if elapsed >= .25 then elapsed=0; refresh() end
+    if elapsed >= .25 then
+        elapsed=0; refresh()
+        if minimapButton then
+            if snapshot.queued or snapshot.proposal then minimapButton.icon:SetVertexColor(.4,1,.4)
+            else minimapButton.icon:SetVertexColor(1,1,1) end
+        end
+    end
 end)
 SLASH_KELDURNFINDER1="/kfinder"
-SlashCmdList["KELDURNFINDER"]=function()
-    if frame:IsShown() then frame:Hide() else frame:Show(); refresh() end
-end
+SlashCmdList["KELDURNFINDER"]=toggle

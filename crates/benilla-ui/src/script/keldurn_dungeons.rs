@@ -626,4 +626,64 @@ mod tests {
             })));
         assert!(script.errors().is_empty(), "{:?}", script.errors());
     }
+
+    /// The finder opens from a minimap button, as native Keldurn's own: it rides the minimap rim
+    /// at the per-character saved angle (applied on its ADDON_LOADED) and turns green while queued.
+    #[test]
+    fn the_minimap_button_opens_the_finder_and_keeps_its_saved_angle() {
+        let mut script = UiScript::new().unwrap();
+        script.keep_calls();
+        script.run("UISpecialFrames={}; SlashCmdList={}").unwrap();
+        let fixture = crate::framexml::parse(r#"<Ui>
+            <Font name="GameFontHighlight" font="Fonts\FRIZQT__.TTF" virtual="true"><FontHeight><AbsValue val="12"/></FontHeight></Font>
+            <Button name="UIPanelButtonTemplate" virtual="true"><NormalFont inherits="GameFontHighlight"/></Button>
+            <CheckButton name="UICheckButtonTemplate" virtual="true"/>
+            <Frame name="Minimap" parent="UIParent">
+                <Size><AbsDimension x="140" y="140"/></Size>
+                <Anchors><Anchor point="CENTER"/></Anchors>
+            </Frame>
+        </Ui>"#).unwrap();
+        assert!(crate::loader::load(&script, &fixture, &|_| None)
+            .errors
+            .is_empty());
+        script
+            .run(include_str!(
+                "../../../keldurn-linux/addons/KeldurnFinder/KeldurnFinder.lua"
+            ))
+            .unwrap();
+        assert!(script
+            .eval::<bool>("return KeldurnFinderMinimapButton:GetParent() == Minimap")
+            .unwrap());
+        // Default spot: lower right of the rim, where native Keldurn puts its button.
+        assert!(script
+            .eval::<bool>(
+                "local p,rel,rp,x,y=KeldurnFinderMinimapButton:GetPoint(1); \
+                 return p=='CENTER' and rel==Minimap and x>60 and y<-30"
+            )
+            .unwrap());
+        script.run("KeldurnFinderMinimapButton:Click()").unwrap();
+        assert!(script.eval::<bool>("return KeldurnFinderFrame:IsShown()").unwrap());
+        script.run("KeldurnFinderMinimapButton:Click()").unwrap();
+        assert!(!script.eval::<bool>("return KeldurnFinderFrame:IsShown()").unwrap());
+        // The saved angle arrives after the file ran; ADDON_LOADED re-places the button.
+        script.run("KeldurnFinderMinimapAngle=180").unwrap();
+        script.fire_event(
+            "ADDON_LOADED",
+            vec![crate::script::ScriptValue::Str("KeldurnFinder".into())],
+        );
+        assert!(script
+            .eval::<bool>(
+                "local _,_,_,x,y=KeldurnFinderMinimapButton:GetPoint(1); \
+                 return math.abs(x-80)<0.01 and math.abs(y)<0.01"
+            )
+            .unwrap());
+        let mut state = available();
+        state.queued = true;
+        script.set_dungeon_snapshot(state);
+        script.tick(0.3);
+        assert!(script
+            .eval::<bool>("local r,g=KeldurnFinderMinimapButton.icon:GetVertexColor(); return r<0.5 and g>0.9")
+            .unwrap());
+        assert!(script.errors().is_empty(), "{:?}", script.errors());
+    }
 }
