@@ -15,7 +15,7 @@ use bevy::render::render_resource::{
     AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState, Buffer, ColorWrites,
     CompareFunction, RenderPipelineDescriptor, SpecializedMeshPipelineError,
 };
-use bevy::shader::{load_shader_library, ShaderRef};
+use bevy::shader::{load_shader_library, ShaderDefVal, ShaderRef};
 
 /// Compile the WGSL files into the binary and register them under
 /// `embedded://benilla_assets/shaders/…`. Call **after** Bevy's `AssetPlugin` (it fills the
@@ -234,9 +234,19 @@ impl MaterialExtension for WowModelExt {
         layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
+        // The rebuilds below place attributes at the main pass's `wow_model.wgsl` locations. A
+        // prepass pipeline (shadow/depth: Bevy's own `prepass.wgsl`) reads them elsewhere
+        // (`prepass_io.wgsl`: UV 1, UV_1 2, normal 3, color 7) and does not know our defs, and
+        // Bevy's prepass specializer already laid the buffer out for it. Rebuilding there fed it
+        // the normal as its UV and, for a skinned mesh with vertex colors, dropped location 7:
+        // a fatal wgpu validation error the first time such a model reached the prepass.
+        let prepass = descriptor
+            .vertex
+            .shader_defs
+            .contains(&ShaderDefVal::from("PREPASS_PIPELINE"));
         // `WOW_RIG_SKIN` skins from the shared buffer's palette. The base layout lacks our joint
         // attributes: rebuild it with Bevy's conditionals (mesh.rs, locations 0-5) plus 10/11.
-        if layout.0.contains(crate::ATTRIBUTE_WOW_JOINT_INDEX) {
+        if !prepass && layout.0.contains(crate::ATTRIBUTE_WOW_JOINT_INDEX) {
             descriptor.vertex.shader_defs.push("WOW_RIG_SKIN".into());
             // The FRAGMENT stage keys on the same def: a skinned unit takes the whole-unit
             // ground-point shadow sample (one fetch at its rig origin) instead of the
@@ -263,7 +273,7 @@ impl MaterialExtension for WowModelExt {
         }
         // A merged blob computes the doodad fade per vertex from its fade sphere; same rebuild,
         // and merged blobs never skin.
-        if layout.0.contains(crate::ATTRIBUTE_WOW_FADE_SPHERE) {
+        if !prepass && layout.0.contains(crate::ATTRIBUTE_WOW_FADE_SPHERE) {
             descriptor.vertex.shader_defs.push("WOW_MERGED_FADE".into());
             if let Some(fragment) = descriptor.fragment.as_mut() {
                 fragment.shader_defs.push("WOW_MERGED_FADE".into());
