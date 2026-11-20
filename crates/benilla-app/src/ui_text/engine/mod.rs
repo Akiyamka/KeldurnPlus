@@ -719,6 +719,22 @@ impl UiFontAtlas {
         self.lock().dpi
     }
 
+    /// Move the engine to the window's DPI `dpi`, the frame boundary's step
+    /// (`gpu::publish_sheet`). A DPI change stales the ellipsis memo too: its answers fit a box at
+    /// the old raster size. The VM's measures follow a frame later, when the UI pass sees the
+    /// engine's DPI moved ([`crate::ui_script::extract`]'s `tick_script`).
+    pub(crate) fn follow_window_dpi(&mut self, dpi: f32) {
+        let moved = {
+            let mut e = self.lock();
+            let moved = (e.dpi - dpi).abs() > 1e-6;
+            e.dpi = dpi;
+            moved
+        };
+        if moved {
+            self.ellipsis = crate::ui_text::EllipsisMemo::default();
+        }
+    }
+
     /// The shared engine, for the VM's measurer.
     pub(crate) fn engine(&self) -> Arc<Mutex<TextEngine>> {
         Arc::clone(&self.engine)

@@ -101,11 +101,9 @@ fn publish_sheet(
     let Some(mut atlas) = atlas else {
         return;
     };
-    let dpi = windows.single().map_or(1.0, Window::scale_factor);
-    let (generation, dpi_moved) = {
+    atlas.follow_window_dpi(windows.single().map_or(1.0, Window::scale_factor));
+    let generation = {
         let mut e = atlas.lock();
-        let dpi_moved = (e.dpi - dpi).abs() > 1e-6;
-        e.dpi = dpi;
         if e.reset_pending {
             e.reset_pending = false;
             e.generation += 1;
@@ -121,12 +119,8 @@ fn publish_sheet(
             let _ = images.insert(e.sheet.handle().id(), crate::ui_text::pack::sheet_image());
         }
         queue.0.append(&mut cells);
-        (e.generation, dpi_moved)
+        e.generation
     };
-    // A DPI change does stale the ellipsis memo: its answers fit a box at the old raster size.
-    if dpi_moved {
-        atlas.ellipsis = crate::ui_text::EllipsisMemo::default();
-    }
     atlas.generation = generation;
     report_cache(&atlas);
 }

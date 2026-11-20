@@ -456,7 +456,7 @@ pub(super) fn tick_script(
     // The seam scale the engine's text-metric caches were answered under. Not a `VmMemo`: it is a
     // fact about the raster, and a new VM re-seats on `!has_text_measurer()` below.
     mut last_seam: Local<f32>,
-    // The `scale_factor` measures were last answered under; 0 until the first frame.
+    // The text engine's DPI measures were last answered under; 0 until the first frame.
     mut last_dpi: Local<f32>,
     // The automatic scale's last display.
     mut auto_cache: Option<ResMut<super::UiAutoScaleCache>>,
@@ -500,13 +500,20 @@ pub(super) fn tick_script(
         let dpi = window.scale_factor();
         // The tile renderer sizes its cells in device pixels off this.
         booths.tiles.dpi = dpi;
-        let seam_moved = *last_seam != s || *last_dpi != dpi;
+        // Measures are answered under the text engine's DPI, which follows the window's only at
+        // the frame boundary (`publish_sheet`, in `Last`). Keyed on the window's, a DPI change
+        // would re-measure this frame at the old raster and never again, leaving every auto-sized
+        // FontString a few percent narrower than its drawn text: the ellipsis then cuts a level, a
+        // stack count or a money amount down to "...". Keyed on the engine's, the re-measure
+        // waits the one frame until the raster it answers under has moved.
+        let measure_dpi = font_atlas.as_deref().map_or(dpi, UiFontAtlas::dpi);
+        let seam_moved = *last_seam != s || *last_dpi != measure_dpi;
         if seam_moved {
             if *last_seam != 0.0 {
                 script.invalidate_text_measures();
             }
             *last_seam = s;
-            *last_dpi = dpi;
+            *last_dpi = measure_dpi;
         }
         // Re-seat the VM's measurer on the same edge, before the tick so the first update has it.
         if let Some(atlas) = font_atlas.as_deref() {
@@ -1892,6 +1899,110 @@ mod clip_plumb_tests {
             .find(|q| q.color[0] == 0.0 && q.color[1] == 1.0 && q.color[2] == 0.0)
             .expect("the green marker quad extracted");
         assert_eq!(marker.clip, None);
+    }
+
+    /// A DPI change (a monitor hop, or the compositor's real scale arriving after the window opens)
+    /// re-measures every FontString under the new raster. The window's `scale_factor` moves at once;
+    /// the text engine's only at the frame boundary (`publish_sheet`), so a re-measure keyed on the
+    /// window's ran under the old DPI and never again: the auto-sized rect stayed narrower than the
+    /// drawn text and the ellipsis cut the player level, stack counts and gold down to "...".
+    #[test]
+    fn a_dpi_change_remeasures_under_the_engines_new_dpi() {
+        use bevy::window::WindowResolution;
+        let Some(atlas) = crate::ui_text::UiFontAtlas::for_test(1.0) else {
+            return;
+        };
+        let script = UiScript::new().unwrap();
+        script
+            .run(
+                r#"
+            local f = CreateFrame("Frame", "Holder")
+            f:SetPoint("CENTER", 0, 0)
+            f:SetWidth(10); f:SetHeight(10)
+            local fs = f:CreateFontString("Stale", "OVERLAY")
+            fs:SetFont("Fonts\\ARIALN.TTF", 13)
+            fs:SetPoint("CENTER", 0, 0)
+            fs:SetText("1234567890 Gold")
+        "#,
+            )
+            .unwrap();
+
+        let mut app = App::new();
+        app.insert_non_send_resource(script);
+        app.insert_resource(atlas);
+        app.init_resource::<UiQuads>();
+        app.init_resource::<crate::ui_script::UiPassState>();
+        app.init_resource::<Assets<Image>>();
+        app.init_resource::<PortraitImages>();
+        app.init_resource::<crate::portrait::BoothPanes>();
+        app.init_resource::<crate::portrait::PaneRequests>();
+        app.init_resource::<crate::ui_models::UiModelTiles>();
+        app.init_resource::<crate::minimap::MinimapWidget>();
+        app.init_resource::<crate::ui_script::UiFrameCost>();
+        app.init_resource::<crate::ui_script::UiCostWanted>();
+        app.init_resource::<Time>();
+        app.init_resource::<Time<Real>>();
+        app.init_resource::<crate::ui_script::UiClock>();
+        app.init_resource::<benilla_world::frame_pace::FrameStep>();
+        app.init_resource::<crate::ui_script::UiScaleCvar>();
+        let window = app
+            .world_mut()
+            .spawn((
+                Window {
+                    resolution: WindowResolution::new(1024, 768).with_scale_factor_override(1.0),
+                    ..default()
+                },
+                PrimaryWindow,
+            ))
+            .id();
+        app.add_systems(Update, (tick_script, paint_script).chain());
+        let width = |app: &App, name: &str| {
+            app.world()
+                .non_send_resource::<UiScript>()
+                .eval::<f32>(&format!("return {name}:GetStringWidth()"))
+                .unwrap()
+        };
+
+        app.update();
+        let at_1x = width(&app, "Stale");
+
+        // The same 1024×768 logical window, so only the DPI moves: the seam scale stays put.
+        app.world_mut()
+            .get_mut::<Window>(window)
+            .unwrap()
+            .resolution = WindowResolution::new(1536, 1152).with_scale_factor_override(1.5);
+        // The UI pass sees the window's new DPI before the frame boundary moves the engine's.
+        app.update();
+        app.world_mut()
+            .resource_mut::<crate::ui_text::UiFontAtlas>()
+            .follow_window_dpi(1.5);
+        for _ in 0..3 {
+            app.update();
+        }
+
+        // A string first measured now, under the engine's 1.5, is the truth.
+        app.world()
+            .non_send_resource::<UiScript>()
+            .run(
+                r#"
+            local fs = Holder:CreateFontString("Fresh", "OVERLAY")
+            fs:SetFont("Fonts\\ARIALN.TTF", 13)
+            fs:SetPoint("CENTER", 0, 0)
+            fs:SetText("1234567890 Gold")
+        "#,
+            )
+            .unwrap();
+        app.update();
+        let fresh = width(&app, "Fresh");
+        assert!(
+            (at_1x - fresh).abs() > 1e-3,
+            "the fixture must move the measure: {at_1x} at 1x, {fresh} at 1.5x"
+        );
+        let stale = width(&app, "Stale");
+        assert!(
+            (stale - fresh).abs() < 1e-3,
+            "the DPI change re-measured under the engine's old DPI: {stale}, fresh {fresh}"
+        );
     }
 }
 
