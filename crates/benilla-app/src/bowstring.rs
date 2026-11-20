@@ -20,9 +20,10 @@ const HAND_ARROW: u16 = 0x23;
 pub(crate) struct Bowstring {
     /// The unit wearing the bow, which carries the HandArrow attach and the nock latch.
     pub(crate) owner: Entity,
-    /// The `$WTT` top and `$WTB` bottom anchors as `(bone, model-local offset)`.
-    pub(crate) top: (u16, Vec3),
-    pub(crate) bottom: (u16, Vec3),
+    /// The `$WTT` top and `$WTB` bottom anchors as `(bone, model-local point, offset from the
+    /// bone's pivot)`: the posed path takes the offset, the rigid frame the point.
+    pub(crate) top: (u16, Vec3, Vec3),
+    pub(crate) bottom: (u16, Vec3, Vec3),
 }
 
 /// Draws every visible bow's string, tip to middle to tip, from this frame's joint frames.
@@ -49,9 +50,12 @@ fn draw_bowstrings(
         }
         // The prop's own pose when it flexes (`joints_root` is this entity); its rigid frame
         // otherwise.
-        let tip = |(bone, offset): (u16, Vec3)| {
+        // `posed_point` applies the bone's model frame, which already carries its pivot, so it
+        // takes the pivot-relative offset; the model point there lands the tip twice as far from
+        // the bow's origin (the line drawn well past both limbs).
+        let tip = |(bone, point, offset): (u16, Vec3, Vec3)| {
             flex.and_then(|p| p.posed_point(prop, bone, offset))
-                .unwrap_or_else(|| prop.transform_point(offset))
+                .unwrap_or_else(|| prop.transform_point(point))
         };
         let top = tip(bs.top);
         let bottom = tip(bs.bottom);
