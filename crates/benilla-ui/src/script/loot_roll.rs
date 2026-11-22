@@ -64,7 +64,7 @@ impl LiveQuery for LootRollQuery {
 }
 
 /// Roll `roll_id` now: the host's answer, else the VM's copy.
-fn entry(lua: &Lua, roll_id: u32) -> Option<LootRollEntry> {
+pub(crate) fn entry(lua: &Lua, roll_id: u32) -> Option<LootRollEntry> {
     ask(lua, &LootRollQuery { roll_id }).unwrap_or_else(|| {
         let model = lua.app_data_ref::<Model>().expect("model app_data");
         find(&model, roll_id).cloned()
@@ -288,6 +288,42 @@ mod tests {
                 },
             ],
         }
+    }
+
+    /// The roll window's hover reads the roll through the lent host, as the getters do: the VM's
+    /// own copy is filled only with no host, so in the game it is empty, and reading only it left
+    /// the hover blank while `GetLootRollItemInfo` named the item.
+    #[test]
+    fn the_roll_hover_asks_the_lent_host_for_its_roll() {
+        use std::cell::Cell;
+
+        use super::super::LootRollQuery;
+        use crate::script::live::LiveAsk;
+        use crate::script::{CallHost, CallTail, ScriptCall};
+
+        struct Host<'a>(&'a Cell<u32>);
+        impl CallHost for Host<'_> {
+            fn apply(&mut self, _: &mut UiScript, _: ScriptCall) -> Option<CallTail> {
+                None
+            }
+            fn read_live(&mut self, ask: &mut LiveAsk<'_>) -> bool {
+                let asked = self.0;
+                ask.answer(|q: &LootRollQuery| {
+                    asked.set(q.roll_id);
+                    Some(rolls().rolls.into_iter().find(|r| r.roll_id == q.roll_id))
+                })
+            }
+        }
+
+        let mut s = UiScript::new().unwrap();
+        s.run(r#"RollTip = CreateFrame("GameTooltip", "RollTip")"#)
+            .unwrap();
+        let asked = Cell::new(0);
+        let mut host = Host(&asked);
+        s.hosted(&mut host, |s| {
+            s.run("RollTip:SetLootRollItem(7)").unwrap();
+        });
+        assert_eq!(asked.get(), 7, "the hover never asked the host for roll 7");
     }
 
     #[test]
