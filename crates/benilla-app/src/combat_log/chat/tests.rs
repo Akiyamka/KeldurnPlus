@@ -120,6 +120,7 @@ mod emitters {
 
     use super::super::ChatCtx;
 
+    mod cast_start;
     mod dispel;
     mod gate;
     mod lines;

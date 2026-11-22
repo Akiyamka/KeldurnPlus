@@ -1509,10 +1509,19 @@ fn spell_start(
         });
     }
     if cast_time_ms > 0 {
-        commands.entity(e).insert(Casting {
-            spell_id,
-            until: Some(Instant::now() + Duration::from_millis(u64::from(cast_time_ms))),
-        });
+        let now = Instant::now();
+        commands.entity(e).insert((
+            Casting {
+                spell_id,
+                until: Some(now + Duration::from_millis(u64::from(cast_time_ms))),
+            },
+            // Keldurn deviation: the start and end `KeldurnUnitCastInfo` reads.
+            super::CastTiming {
+                spell_id,
+                start: now,
+                end: now + Duration::from_millis(u64::from(cast_time_ms)),
+            },
+        ));
     }
     // `0x6ec220`'s precast: another unit's unless the packet's flag bit 0 is set (`0x6e78f8`,
     // vmangos's `CAST_FLAG_HIDDEN_COMBATLOG`), ours unless the spell is the pending record's

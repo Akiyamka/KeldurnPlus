@@ -76,6 +76,8 @@ live_reads! {
         auras: Option<crate::ui_aura::AuraLive<'static, 'static>>,
         /// The player's cooldown lists.
         cooldowns: crate::spell::CooldownLive<'static, 'static>,
+        /// Keldurn deviation: a unit's cast in progress, for `KeldurnUnitCastInfo`.
+        casts: crate::spell::CastLive<'static, 'static>,
         /// The guild roster, its ranks and the guild record.
         guild: crate::ui_guild::GuildLive<'static, 'static>,
         /// The party and raid roster's cells and rows.

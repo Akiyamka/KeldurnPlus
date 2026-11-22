@@ -429,6 +429,19 @@ family!(
     [Attacker, Spell, Victim],
     "`\"%s performs %s on %s.\"` (:3470) — [`SIMPLECAST`] for an ability, `Attributes & 0x10`."
 );
+single!(
+    SPELLCASTOTHERSTART,
+    "SPELLCASTOTHERSTART",
+    [Attacker, Spell],
+    "`\"%s begins to cast %s.\"` (:3827) — `0x62b1b0`'s line for another unit's cast with a cast \
+     time. Its `SELF` twin sits behind class 0, which `0x62b2a6` has already dropped."
+);
+single!(
+    SPELLPERFORMOTHERSTART,
+    "SPELLPERFORMOTHERSTART",
+    [Attacker, Spell],
+    "`\"%s begins to perform %s.\"` (:3898) — [`SPELLCASTOTHERSTART`] for an ability."
+);
 duo!(
     SPELLTERSE,
     "SPELLTERSE",
@@ -697,6 +710,8 @@ pub(crate) const ALL_FAMILIES: &[Family] = &[
     SIMPLEPERFORM,
     SPELLTERSE,
     SPELLTERSEPERFORM,
+    SPELLCASTOTHERSTART,
+    SPELLPERFORMOTHERSTART,
     INSTAKILL,
     SPELLSPLITDAMAGE,
     SPELLPOWERDRAIN,

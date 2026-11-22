@@ -116,6 +116,7 @@ mod handler_prof;
 mod held;
 mod host;
 mod hyperlink;
+pub mod keldurn_cast;
 pub mod keldurn_dungeons;
 mod lfg;
 pub mod live;
@@ -794,6 +795,7 @@ fn install_in_game(lua: &Lua) -> mlua::Result<()> {
     denied::install(lua)?;
     lfg::install(lua)?;
     keldurn_dungeons::install(lua)?;
+    keldurn_cast::install(lua)?;
     lottery::install(lua)?;
     duel::install(lua)?;
     follow::install(lua)?;

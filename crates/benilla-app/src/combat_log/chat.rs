@@ -932,6 +932,66 @@ fn spell_cast_line(
     }
 }
 
+/// Effects whose spell `SpellHasAuraEffect` counts as an aura: apply aura, persistent area aura,
+/// apply area aura. Inferred: the reference's list is not decoded.
+const AURA_EFFECTS: [u32; 3] = [6, 27, 35];
+
+/// `0x62b1b0`, the start of another unit's cast: "Skeletal Mage begins to cast Frostbolt.", or
+/// `SPELLPERFORMOTHERSTART` for an ability. `SMSG_SPELL_START` reaches it from `0x6ec220` before
+/// the precast visual is looked up, for a start without cast flag 0x1 (`0x6e7908`).
+///
+/// It drops the active player's casts (`0x62b2a6`), runs the spell gates, skips a spell with a
+/// learn-spell effect or `AttributesEx4 & 1`, takes a caster of class 1 to 3 only for a spell
+/// with an aura effect (`0x62b32a`), and drops a cast time of 0 (`0x62b460`). The rest follows
+/// `0x62b000`: a caster the client holds as a unit, within its own class's range, typed by the
+/// matrix on the caster against itself (`0x62b190`).
+pub(super) fn spell_cast_start(
+    log: &ChatLog,
+    ctx: &ChatCtx,
+    stores: &impl Stores,
+    poses: &impl Poses,
+    spell_id: u32,
+    caster: u64,
+    cast_time_ms: u32,
+) {
+    let caster = (caster, ctx.classify(caster, stores));
+    if caster.1 == UnitClass::Me {
+        return;
+    }
+    let Some(display) = combat::logged_spell(ctx.spells, spell_id) else {
+        return;
+    };
+    if display.effects.contains(&EFFECT_LEARN_SPELL)
+        || display.attributes_ex4 & ATTR_EX4_NO_CAST_LOG != 0
+    {
+        return;
+    }
+    let near = matches!(
+        caster.1,
+        UnitClass::MyPet | UnitClass::Party | UnitClass::PartyPet
+    );
+    if near && !display.effects.iter().any(|e| AURA_EFFECTS.contains(e)) {
+        return;
+    }
+    if cast_time_ms == 0 || !ctx.holds_unit(caster.0, stores) {
+        return;
+    }
+    let buff = !ctx.spell_harmful(spell_id);
+    let Some(kind) = combat::spell_kind(caster.1, caster.1, buff) else {
+        return;
+    };
+    let family = if display.attributes & ATTR_IS_ABILITY != 0 {
+        combat::SPELLPERFORMOTHERSTART
+    } else {
+        combat::SPELLCASTOTHERSTART
+    };
+    let fills = Fills {
+        spell: display.name.clone(),
+        ..Default::default()
+    };
+    queue_worded(log, ctx, poses, kind, family, caster, caster, fills, None);
+}
+
 /// `SMSG_ENVIRONMENTALDAMAGELOG`: the packet's handler looks the victim up with type mask 8 and
 /// calls `0x624f30` only for a unit it finds (`0x62565c`), which writes and signals nothing for a
 /// hit of all zeros (`0x624f4c`-`0x624f60`). The line, "You fall and lose %d health." and its five

@@ -122,6 +122,7 @@ impl Plugin for CombatLogPlugin {
             .net_handler(K::SpellEnergizeLog, on_spell_energize_log)
             .net_handler(K::DamageShield, on_damage_shield)
             .net_handler(K::SpellLogMiss, on_spell_log_miss)
+            .net_handler(K::SpellStart, on_spell_start)
             .net_handler(K::SpellGo, on_spell_go)
             .net_handler(K::PartyKillLog, on_party_kill_log)
             .net_handler(K::SpellInstaKillLog, on_spell_insta_kill_log)
@@ -264,6 +265,34 @@ fn on_spell_log_miss(In(ev): In<SessionEvent>, c: Ctx, mut l: Sinks) {
 /// ([`on_missile_miss`]). The list's caster is the packet's first guid when the client holds it
 /// as a unit or a game object (`0x6e7d13`, type bits `0x6e7d24` and `0x6e7d2c`), else the second
 /// (`0x6e7d40`); a reflect's outcome lands on the second (`0x6e7dfd`, `0x6e7e5c`).
+/// `SMSG_SPELL_START`: another unit's cast start line ([`chat::spell_cast_start`]), for a start
+/// without cast flag 0x1, the gate `0x6e7908` puts ahead of `0x6ec220`.
+fn on_spell_start(In(ev): In<SessionEvent>, c: Ctx, l: Sinks) {
+    let SessionEvent::SpellStart {
+        caster,
+        spell_id,
+        cast_flags,
+        cast_time_ms,
+        ..
+    } = ev
+    else {
+        return;
+    };
+    if cast_flags & 0x1 != 0 {
+        return;
+    }
+    let ctx = c.ctx();
+    chat::spell_cast_start(
+        &l.log,
+        &ctx,
+        &l.stores,
+        &l.poses,
+        spell_id,
+        caster,
+        cast_time_ms,
+    );
+}
+
 fn on_spell_go(In(ev): In<SessionEvent>, c: Ctx, mut l: Sinks) {
     let SessionEvent::SpellGo {
         caster,
