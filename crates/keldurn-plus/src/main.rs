@@ -7,9 +7,22 @@ use keldurn_plus::{
     auth::{AuthClient, DesktopBrowser},
     cli::{clear_inherited_game_environment, Args},
     data::check_data,
-    session::{SecretToolStore, Session},
+    session::{Session, SessionStore},
     transport::{BoundBridges, TransportConfig},
 };
+
+/// The account session's platform store: Secret Service through `secret-tool`, or the Windows
+/// Credential Manager.
+fn session_store() -> Arc<dyn SessionStore> {
+    #[cfg(windows)]
+    {
+        Arc::new(keldurn_plus::session::WinCredStore)
+    }
+    #[cfg(not(windows))]
+    {
+        Arc::new(keldurn_plus::session::SecretToolStore::default())
+    }
+}
 
 fn main() -> std::process::ExitCode {
     match launch() {
@@ -64,7 +77,7 @@ fn launch() -> Result<()> {
             .enable_all()
             .build()?;
         runtime.block_on(async {
-            let session = Session::load(Arc::new(SecretToolStore::default())).await;
+            let session = Session::load(session_store()).await;
             let client = AuthClient::production(session.clone())?;
             if args.logout {
                 client.logout().await?;

@@ -141,6 +141,42 @@ impl SessionStore for SecretToolStore {
     }
 }
 
+#[cfg(windows)]
+mod wincred;
+
+/// The Windows counterpart of [`SecretToolStore`]: this application's one generic record in the
+/// user's Credential Manager. The blocking Win32 calls run on Tokio's blocking pool.
+#[cfg(windows)]
+#[derive(Default)]
+pub struct WinCredStore;
+#[cfg(windows)]
+impl WinCredStore {
+    async fn blocking<T: Send + 'static>(
+        operation: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        tokio::time::timeout(
+            Duration::from_secs(60),
+            tokio::task::spawn_blocking(operation),
+        )
+        .await
+        .context("session credential store did not answer")?
+        .context("session credential store failed")?
+    }
+}
+#[cfg(windows)]
+impl SessionStore for WinCredStore {
+    fn load(&self) -> StoreFuture<'_, Option<Token>> {
+        Box::pin(Self::blocking(wincred::load))
+    }
+    fn save<'a>(&'a self, token: &'a Token) -> StoreFuture<'a, ()> {
+        let token = token.clone();
+        Box::pin(Self::blocking(move || wincred::save(&token)))
+    }
+    fn clear(&self) -> StoreFuture<'_, ()> {
+        Box::pin(Self::blocking(wincred::clear))
+    }
+}
+
 struct State {
     token: Option<Token>,
     persistence: bool,
@@ -301,6 +337,8 @@ pub(crate) mod tests {
         assert!(session.token().await == Some(token('B')));
     }
 
+    // A `/bin/sh` fixture observed through `/proc`: Linux only.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn canceled_secret_command_is_killed_and_reaped() {
         use std::os::unix::fs::PermissionsExt;

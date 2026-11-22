@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use clap::Parser;
 
 #[derive(Parser)]
-#[command(version, about = "Native Linux client for Keldurn")]
+#[command(version, about = "Native desktop client for Keldurn")]
 pub struct Args {
     #[arg(long, required_unless_present = "logout")]
     pub data: Option<PathBuf>,

@@ -33,12 +33,36 @@ pub trait Browser: Send + Sync {
 }
 
 pub struct DesktopBrowser;
+impl DesktopBrowser {
+    /// The platform's opener, never a shell: `xdg-open`, or on Windows `rundll32.exe` by its full
+    /// path (no search of the working directory or the PATH), as benilla-app's `open_in_browser`.
+    fn opener() -> tokio::process::Command {
+        #[cfg(windows)]
+        {
+            let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+            let mut command = tokio::process::Command::new(
+                std::path::Path::new(&root)
+                    .join("System32")
+                    .join("rundll32.exe"),
+            );
+            command.arg("url.dll,FileProtocolHandler");
+            command
+        }
+        #[cfg(not(windows))]
+        {
+            tokio::process::Command::new("xdg-open")
+        }
+    }
+}
 impl Browser for DesktopBrowser {
     fn open(&self, url: Url) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> {
         Box::pin(async move {
+            // The address carries only the PKCE challenge and state, never the verifier or a
+            // session, so it may be shown for a manual copy when no browser appears.
+            eprintln!("If no browser opens, visit: {url}");
             let status = tokio::time::timeout(
                 Duration::from_secs(15),
-                tokio::process::Command::new("xdg-open")
+                Self::opener()
                     .arg(url.as_str())
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
