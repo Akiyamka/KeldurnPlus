@@ -16,6 +16,9 @@ const BEYOND_1_12: &[&str] = &[
     // Keldurn fork: negotiated quest capacity20..40, with the exact native alias; stock fields stay20.
     "GetQuestLogCapacity",
     "BenillaQuestLogCapacity",
+    // Keldurn fork: a unit's cast from its own start packet, by guid, where 1.12's log line
+    // names the caster alone; not UnitCastingInfo, so addons keep their 1.12 paths.
+    "KeldurnUnitCastInfo",
 ];
 
 /// `reference/lua_globals.tsv`'s names.
