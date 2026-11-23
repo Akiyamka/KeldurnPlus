@@ -598,6 +598,10 @@ pub(super) const READ_ONLY_TO_HANDLERS: &[&str] = &[
     "::console::ConsoleCommands",
     // The creature families the cast send's pet learn rung reads (`0x60c7c0`).
     "::ui_pet_stats::PetFamilyTables",
+    // Keldurn deviation: the addon voice lines and their lookup, which `KeldurnPlayVoice`'s file
+    // test and `KeldurnVoiceState` read through the host; only the voice drain writes them,
+    // through its own `NonSendMut`, outside every packet.
+    "::sound::voice::VoiceChannel",
     // The personality and loyalty names and the slot prices the host's stat and stable getters read.
     "::ui_pet_stats::PetStatTables",
     // The studied-creature block's tables, which a unit's state read through the host builds its

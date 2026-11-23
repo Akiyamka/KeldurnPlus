@@ -1505,6 +1505,8 @@ mod tests {
             "::sound::reverb::leave_world",
             "::sound::interior::leave_world",
             "::sound::zone::leave_world",
+            // Keldurn deviation: the addon voice lines, which the dying VM reads only by handle.
+            "::sound::voice::leave_world",
             "::camera_saved::save_on_session_end",
             "::area::clear_committed_zone",
             // The pass's end: the hosts' unit edits applied after them (`crate::vm_pass`).

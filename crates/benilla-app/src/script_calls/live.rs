@@ -78,6 +78,9 @@ live_reads! {
         cooldowns: crate::spell::CooldownLive<'static, 'static>,
         /// Keldurn deviation: a unit's cast in progress, for `KeldurnUnitCastInfo`.
         casts: crate::spell::CastLive<'static, 'static>,
+        /// Keldurn deviation: the addon voice lines, for `KeldurnPlayVoice` and
+        /// `KeldurnVoiceState`.
+        voices: crate::sound::VoiceLive<'static>,
         /// The guild roster, its ranks and the guild record.
         guild: crate::ui_guild::GuildLive<'static, 'static>,
         /// The party and raid roster's cells and rows.

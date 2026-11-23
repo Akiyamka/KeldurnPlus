@@ -42,6 +42,7 @@ mod sheathe;
 mod spell;
 mod ui;
 mod vocal;
+mod voice;
 mod water;
 mod weather;
 mod zone;
@@ -61,6 +62,7 @@ pub(crate) use movie::{MovieAudioReports, MovieAudioRequest};
 #[cfg(test)]
 pub(crate) use spell::HoldLoops;
 pub(crate) use ui::{AutoEquipSound, LootPickupSound};
+pub(crate) use voice::VoiceLive;
 pub(crate) use zone::ExplorationSounds;
 
 /// The sound CVars. Defaults are the reference's registrations (`0x456fe0`, `0x460a60`):
@@ -251,6 +253,8 @@ pub(crate) struct SoundOutput {
     pub(crate) cinematic_streams: usize,
     /// The movie frame's audio ([`movie`]).
     pub(crate) movie_streams: usize,
+    /// Keldurn deviation: the addon voice lines ([`voice`]).
+    pub(crate) voice_streams: usize,
     /// One-shots that lost their slot to a louder newcomer, and plays refused because nothing
     /// live was quieter.
     pub(crate) voices_stolen: u64,
@@ -267,6 +271,7 @@ impl SoundOutput {
             + self.glue_streams
             + self.cinematic_streams
             + self.movie_streams
+            + self.voice_streams
     }
 }
 
@@ -406,6 +411,7 @@ impl Plugin for SoundPlugin {
             glue_streams: 0,
             cinematic_streams: 0,
             movie_streams: 0,
+            voice_streams: 0,
             voices_stolen: 0,
             voices_denied: 0,
             copies_dropped: 0,
@@ -455,6 +461,7 @@ impl Plugin for SoundPlugin {
         greeting::plugin(app);
         ui::plugin(app);
         vocal::plugin(app);
+        voice::plugin(app);
         message::plugin(app);
         glue::plugin(app);
         movie::plugin(app);

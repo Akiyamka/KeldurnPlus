@@ -119,6 +119,7 @@ mod hyperlink;
 pub mod keldurn_cast;
 pub mod keldurn_dungeons;
 pub mod keldurn_quest;
+pub mod keldurn_voice;
 mod lfg;
 pub mod live;
 mod lottery;
@@ -798,6 +799,7 @@ fn install_in_game(lua: &Lua) -> mlua::Result<()> {
     keldurn_dungeons::install(lua)?;
     keldurn_cast::install(lua)?;
     keldurn_quest::install(lua)?;
+    keldurn_voice::install(lua)?;
     lottery::install(lua)?;
     duel::install(lua)?;
     follow::install(lua)?;

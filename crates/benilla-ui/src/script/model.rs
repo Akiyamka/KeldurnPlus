@@ -527,6 +527,9 @@ pub(crate) struct Model {
     /// `PlayMusic` and `StopMusic` calls in call order, for the Lua music stream (`[0xb06ccc]`).
     pub(crate) music_queue: Vec<MusicRequest>,
 
+    /// Keldurn deviation: the voice channel's calls in call order ([`super::keldurn_voice`]).
+    pub(crate) voice_queue: Vec<super::keldurn_voice::VoiceRequest>,
+
     /// The UI-load sound-suppression depth, the reference's `[0xb05fa0]` (`0x458f50` inc,
     /// `0x458f60` dec), held across the whole UI load `0x48fbf0`, so login and `/reloadui` are
     /// silent. Only name-keyed `PlaySound` (`0x458030`) reads it: the call is dropped before any
@@ -1494,6 +1497,7 @@ impl Model {
             action_bar_toggles: None,
             sound_queue: Vec::new(),
             music_queue: Vec::new(),
+            voice_queue: Vec::new(),
             sound_suppression: 0,
             cvars: HashMap::new(),
             cvars_saved_base: HashMap::new(),

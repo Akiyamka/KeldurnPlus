@@ -345,6 +345,7 @@ mod tests {
             glue_streams: 0,
             cinematic_streams: 0,
             movie_streams: 0,
+            voice_streams: 0,
             voices_stolen: 0,
             voices_denied: 0,
             copies_dropped: 0,
