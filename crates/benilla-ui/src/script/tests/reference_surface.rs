@@ -19,6 +19,9 @@ const BEYOND_1_12: &[&str] = &[
     // Keldurn fork: a unit's cast from its own start packet, by guid, where 1.12's log line
     // names the caster alone; not UnitCastingInfo, so addons keep their 1.12 paths.
     "KeldurnUnitCastInfo",
+    // Keldurn fork: the open questgiver panel's quest id, for KeldurnNarrator's voice-over lookup;
+    // the later clients' name and shape.
+    "GetQuestID",
 ];
 
 /// `reference/lua_globals.tsv`'s names.

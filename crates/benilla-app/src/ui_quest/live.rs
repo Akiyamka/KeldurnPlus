@@ -12,7 +12,7 @@ use benilla_protocol::messages::QuestRewardItem;
 use benilla_ui::script::live::LiveAsk;
 use benilla_ui::script::{QuestGiverQuery, QuestState};
 
-use super::{resolve_items, reward_spell_view, QuestCells, QuestGiver};
+use super::{resolve_items, reward_spell_view, QuestCells, QuestGiver, QuestView};
 use crate::entities::ItemDisplays;
 use crate::items::Items;
 use crate::query_cache::Ask;
@@ -98,8 +98,28 @@ pub(super) fn state(
     }
 }
 
+impl QuestGiverLive<'_, '_> {
+    /// Keldurn deviation: `GetQuestID`'s read, the quest id the open panel's packet carried.
+    fn quest_id(&self) -> Option<u32> {
+        open_quest_id(self.giver.as_deref()?)
+    }
+}
+
+/// The quest id of `giver`'s open detail, progress or reward panel; `None` for a greeting and
+/// with the cell zeroed, a closed window, whose panel the teardown leaves behind (`0x501130`).
+pub(super) fn open_quest_id(giver: &QuestGiver) -> Option<u32> {
+    giver.npc?;
+    match giver.view.as_ref()? {
+        QuestView::Detail(d) => Some(d.quest_id),
+        QuestView::Progress(p) => Some(p.quest_id),
+        QuestView::Reward(o) => Some(o.quest_id),
+        QuestView::Greeting(_) => None,
+    }
+}
+
 impl crate::script_calls::live::LiveFamily for QuestGiverLive<'_, '_> {
     fn answer(&mut self, ask: &mut LiveAsk<'_>) -> bool {
         ask.answer(|_: &QuestGiverQuery| self.state())
+            || ask.answer(|_: &benilla_ui::script::keldurn_quest::QuestIdQuery| self.quest_id())
     }
 }

@@ -990,6 +990,30 @@ mod tests {
         assert!(cells(&giver, &Items::default()).active_titles.is_empty());
     }
 
+    /// Keldurn deviation: `GetQuestID` reads the open detail, progress or reward panel's quest
+    /// id, nothing for a greeting, nothing once the window closes, though the closed panel stays
+    /// behind for the verbs, and nothing after the world-enter reset, which drops the panel.
+    #[test]
+    fn get_quest_id_reads_the_open_quest_panel_alone() {
+        use super::live::open_quest_id;
+        let mut giver = QuestGiver::default();
+        assert_eq!(open_quest_id(&giver), None, "never opened");
+        giver.open(0x42, greeting(&[(7, 2, 5, "Available")]));
+        assert_eq!(open_quest_id(&giver), None, "a greeting");
+        giver.open(0x42, detail(783, "", Vec::new()));
+        assert_eq!(open_quest_id(&giver), Some(783));
+        giver.open(0x42, progress("", Vec::new(), true));
+        assert_eq!(open_quest_id(&giver), Some(100));
+        giver.open(0x42, reward(33));
+        assert_eq!(open_quest_id(&giver), Some(33));
+        giver.clear();
+        assert!(giver.view.is_some(), "the closed panel stays");
+        assert_eq!(open_quest_id(&giver), None, "closed");
+        giver.open(0x42, reward(33));
+        net::world_enter_reset(&mut giver);
+        assert_eq!(open_quest_id(&giver), None, "the world entry");
+    }
+
     fn world_enter_cells(giver: &mut QuestGiver) {
         giver.world_enter();
     }
