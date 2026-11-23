@@ -22,6 +22,8 @@ const BEYOND_1_12: &[&str] = &[
     // Keldurn fork: the open questgiver panel's quest id, for KeldurnNarrator's voice-over lookup;
     // the later clients' name and shape.
     "GetQuestID",
+    // Keldurn fork: a quest log row's quest id, for KeldurnNarrator's "read again" button.
+    "KeldurnGetQuestLogID",
     // Keldurn fork: KeldurnNarrator's voice channel, a stoppable stream with a playback position,
     // beside 1.12's PlaySoundFile, which answers no handle.
     "KeldurnPlayVoice",

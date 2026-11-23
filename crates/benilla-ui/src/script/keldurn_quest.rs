@@ -4,6 +4,11 @@
 //! the id the panel's packet carried, which an addon needs to look a quest up in its own data
 //! (`KeldurnNarrator`'s voice-over by quest id). Named as the later clients name the same read,
 //! which answers the same shape there.
+//!
+//! `KeldurnGetQuestLogID(index)` is the quest log's counterpart: the quest id of the row
+//! `GetQuestLogTitle(index)` describes, nil for a header, an index out of range or a non-number.
+//! 1.12's log getters answer the title and level only, so an addon cannot key its data by the
+//! quest a log row shows (`KeldurnNarrator`'s "read again" button).
 
 use mlua::{Lua, Value};
 
@@ -17,8 +22,22 @@ impl LiveQuery for QuestIdQuery {
     type Answer = u32;
 }
 
-/// Register `GetQuestID`.
+/// Register `GetQuestID` and `KeldurnGetQuestLogID`.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
+    lua.globals().set(
+        "KeldurnGetQuestLogID",
+        // The index truncates as `GetQuestLogTitle`'s does; anything else reads as no row.
+        lua.create_function(|lua, index: Value| {
+            let row = super::binding_abi::is_number(lua, index)
+                .filter(|n| *n >= 1.0 && n.is_finite())
+                .map(|n| n.trunc() as usize);
+            let model = lua.app_data_ref::<super::Model>().expect("model app_data");
+            Ok(match row.and_then(|n| model.quest_log_id(n)) {
+                Some(id) => Value::Number(f64::from(id)),
+                None => Value::Nil,
+            })
+        })?,
+    )?;
     lua.globals().set(
         "GetQuestID",
         // Reads no argument. No host to ask (a harness) is no panel.

@@ -599,6 +599,15 @@ impl Model {
             .and_then(|n| self.quest_log.entries.get(n))
     }
 
+    /// Keldurn deviation: the quest id of the row at the 1-based `index`, as `GetQuestLogTitle`
+    /// indexes the rows, for `KeldurnGetQuestLogID` ([`super::keldurn_quest`]); `None` on a header
+    /// or out of range.
+    pub(super) fn quest_log_id(&self, index: usize) -> Option<u32> {
+        self.quest_row(index)
+            .filter(|row| !row.is_header && row.quest_id != 0)
+            .map(|row| row.quest_id)
+    }
+
     /// A quest row's record and slot; `None` on a header.
     fn quest_row_parts(&self, index: usize) -> Option<(&QuestRecordView, &QuestSlotView)> {
         let row = self.quest_row(index).filter(|r| !r.is_header)?;
@@ -2362,6 +2371,27 @@ mod tests {
             (783, threat_within(), slot(783, 3, 0)),
             (7, camp_cleanup(), slot(7, 10, SLOT_COMPLETE)),
         ]
+    }
+
+    /// Keldurn deviation: `KeldurnGetQuestLogID` answers a quest row's id, as `GetQuestLogTitle`
+    /// indexes the rows, and nil for a header, an index out of range or a non-number.
+    #[test]
+    fn keldurn_get_quest_log_id_reads_the_row() {
+        let mut s = UiScript::new().unwrap();
+        assert!(s
+            .eval::<bool>("return KeldurnGetQuestLogID(1) == nil")
+            .unwrap());
+        caches(&mut s);
+        seat(&mut s, &two_quests_log());
+        assert!(s
+            .eval::<bool>(
+                "return KeldurnGetQuestLogID(1) == nil and KeldurnGetQuestLogID(2) == 783\n\
+                    and KeldurnGetQuestLogID(3) == 7 and KeldurnGetQuestLogID(3.9) == 7\n\
+                    and KeldurnGetQuestLogID(4) == nil and KeldurnGetQuestLogID(0) == nil\n\
+                    and KeldurnGetQuestLogID('x') == nil and KeldurnGetQuestLogID() == nil"
+            )
+            .unwrap());
+        assert_eq!(s.arity("KeldurnGetQuestLogID(2)").unwrap(), 1);
     }
 
     #[test]
