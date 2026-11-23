@@ -1,0 +1,11 @@
+## Interface: 11200
+## Title: Keldurn Narrator
+## Notes: Russian voice-over for quests, books and places, played from the CatQuest voice packs.
+## Author: Keldurn (voice packs: CatQuest by daniilcathey)
+## Version: 0.1.0
+## DefaultState: enabled
+## OptionalDeps: CatQuest_Voices, CatQuest_Books
+## SavedVariables: KeldurnNarratorDB
+Core.lua
+Player.lua
+Quests.lua

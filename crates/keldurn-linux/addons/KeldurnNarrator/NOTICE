@@ -1,0 +1,10 @@
+KeldurnNarrator plays the voice packs of CatQuest, a Russian voice-over addon for WoW Forever
+by daniilcathey (Cathey): https://www.curseforge.com/wow/addons/catquest
+
+- The voice packs CatQuest_Voices and CatQuest_Books (audio, subtitles, indexes) are CatQuest's,
+  licensed CC BY-NC-SA 4.0 (https://creativecommons.org/licenses/by-nc-sa/4.0/). They are used
+  unchanged, apart from two .toc lines (Interface and Dependencies) rewritten by the installer.
+- The data tables generated into Data/ (BooksEN, AreaRu, LoreZones) and the text hash and book
+  lookup ported to Lua 5.0 come from the CatQuest addon, MIT License, Copyright (c) daniilcathey.
+
+This build is for personal use and is not distributed.
