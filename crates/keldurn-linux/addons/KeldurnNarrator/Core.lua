@@ -66,7 +66,7 @@ function KN.SetVolume(v)
 end
 
 local function Help()
-    KN.Print("v" .. KN.VERSION .. " commands:")
+    KN.Print("KeldurnNarrator (" .. KN.VERSION .. ") commands:")
     KN.Print("/kn stop - stop and clear the queue;  /kn next - skip to the next line;  /kn replay - play the last line again")
     KN.Print("/kn vol 0-100 - voice volume (now " .. math.floor(KN.db.volume * 100 + 0.5) .. ");  /kn q <questID> [t] - play a quest (t = turn-in)")
     KN.Print("/kn quests | /kn turnin - toggle reading quests / turn-ins;  /kn debug - toggle chat diagnostics;  /kn status")
@@ -74,7 +74,7 @@ end
 
 local function Status()
     local pack = CatQuestVoicePack
-    KN.Print("v" .. KN.VERSION
+    KN.Print("KeldurnNarrator (" .. KN.VERSION .. ")"
         .. ", voice channel " .. (KN.HasVoice and "yes" or "NO (needs the Keldurn Linux client)")
         .. ", GetQuestID " .. (KN.HasQuestID and "yes" or "NO"))
     KN.Print("quests pack: " .. (pack and pack.quests and (KN.CountKeys(pack.quests) .. " quests") or "not loaded (CatQuest_Voices)")
