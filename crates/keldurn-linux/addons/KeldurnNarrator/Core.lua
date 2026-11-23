@@ -6,7 +6,7 @@
 KeldurnNarrator = KeldurnNarrator or {}
 local KN = KeldurnNarrator
 
-KN.VERSION = "0.1.0"
+KN.VERSION = "0.2.0"
 KN.QUEST_DIR = "Interface\\AddOns\\CatQuest_Voices\\Sounds\\q\\"
 KN.BOOK_DIR = "Interface\\AddOns\\CatQuest_Books\\Sounds\\b\\"
 
@@ -70,6 +70,7 @@ local function Help()
     KN.Print("/kn stop - stop and clear the queue;  /kn next - skip to the next line;  /kn replay - play the last line again")
     KN.Print("/kn vol 0-100 - voice volume (now " .. math.floor(KN.db.volume * 100 + 0.5) .. ");  /kn q <questID> [t] - play a quest (t = turn-in)")
     KN.Print("/kn quests | /kn turnin - toggle reading quests / turn-ins;  /kn debug - toggle chat diagnostics;  /kn status")
+    KN.Print("/kn head - window on/off;  /kn subs - subtitles on/off;  /kn lock - lock the window;  /kn scale 0.5-2;  /kn reset - window position")
 end
 
 local function Status()
@@ -84,7 +85,9 @@ local function Status()
         .. ", queue " .. KN.QueueLength())
     -- The whole UI's Lua memory against its cap (scriptMemory, KB): the pack indexes take ~24 MB.
     local used = gcinfo()
-    local cap = tonumber(GetCVar and GetCVar("scriptMemory") or nil)
+    -- GetCVar raises on a CVar the client lacks, as 1.12's does
+    local ok, value = pcall(GetCVar, "scriptMemory")
+    local cap = ok and tonumber(value) or nil
     KN.Print("UI memory: " .. math.floor(used / 1024 + 0.5) .. " MB"
         .. (cap and cap > 0 and (" of " .. math.floor(cap / 1024 + 0.5) .. " MB allowed") or ""))
 end
@@ -120,6 +123,8 @@ SlashCmdList["KELDURNNARRATOR"] = function(msg)
         Toggle("turnin", "reading turn-ins")
     elseif cmd == "debug" then
         Toggle("debug", "debug")
+    elseif (cmd == "head" or cmd == "lock" or cmd == "scale" or cmd == "subs" or cmd == "reset") and KN.HeadCommand then
+        KN.HeadCommand(cmd, rest)
     elseif cmd == "status" then
         Status()
     else

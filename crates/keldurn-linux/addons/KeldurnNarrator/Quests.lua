@@ -48,6 +48,9 @@ local function OnPanel(kind)
         return
     end
     item.title = GetTitleText and GetTitleText()
+    -- Who speaks: the portrait finds this unit again by name when the line starts (it may wait
+    -- in the queue while the player walks away).
+    item.speaker = UnitName("npc")
     KN.Enqueue(item)
 end
 

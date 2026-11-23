@@ -396,3 +396,175 @@ mod tests {
         assert_eq!(s.arity("KeldurnSetVoiceVolume(1)").unwrap(), 0);
     }
 }
+
+/// Keldurn deviation: the KeldurnNarrator addon (`crates/keldurn-linux/addons/KeldurnNarrator`)
+/// run on the voice channel, its calls answered by Lua stand-ins: the quest panels queue the pack's
+/// files by quest id, the window shows the cue being spoken, the queue moves on as a line ends, and
+/// the commands and the quest log's button drive it, with no script error on the way.
+#[cfg(test)]
+mod narrator_addon_tests {
+    use crate::script::{ScriptValue, UiScript};
+
+    const FILES: [&str; 5] = [
+        include_str!("../../../keldurn-linux/addons/KeldurnNarrator/Core.lua"),
+        include_str!("../../../keldurn-linux/addons/KeldurnNarrator/Player.lua"),
+        include_str!("../../../keldurn-linux/addons/KeldurnNarrator/Quests.lua"),
+        include_str!("../../../keldurn-linux/addons/KeldurnNarrator/Head.lua"),
+        include_str!("../../../keldurn-linux/addons/KeldurnNarrator/QuestLog.lua"),
+    ];
+
+    /// The stock pieces the addon leans on, the channel's stand-ins and a two-quest pack.
+    const STAGE: &str = r#"
+        SlashCmdList = {}
+        said = {}
+        DEFAULT_CHAT_FRAME = { AddMessage = function(self, m) table.insert(said, m) end }
+        played, stopped, at = {}, {}, {}
+        KeldurnPlayVoice = function(p) table.insert(played, p); local h = table.getn(played); at[h] = 0; return h end
+        KeldurnStopVoice = function(h) table.insert(stopped, h); at[h] = nil end
+        KeldurnVoiceState = function(h) if at[h] then return 1, at[h], 10 end end
+        KeldurnSetVoiceVolume = function(v) volume = v end
+        quest = nil
+        GetQuestID = function() return quest end
+        UnitSex = function() return 3 end
+        QuestLogFrame = CreateFrame("Frame", "QuestLogFrame", UIParent)
+        QuestLogFrame:CreateTexture("QuestLogCountLeft")
+        GetQuestLogSelection = function() return 1 end
+        KeldurnGetQuestLogID = function(i) if i == 1 then return 7 end end
+        CatQuestVoicePack = { quests = {
+            [2] = { d = 10, v = "narrator", c = { x = { { 0, "first" }, { 5, "second" } } },
+                    t = { d = 4, g = 1, v = "tauren-female", c = { m = { { 0, "he" } }, f = { { 0, "she" } } } } },
+            [7] = { d = 3, v = "human-male", c = { x = { { 0, "seven" } } } },
+        } }
+    "#;
+
+    const Q: &str = "Interface\\AddOns\\CatQuest_Voices\\Sounds\\q\\";
+
+    fn addon() -> UiScript {
+        let mut s = UiScript::new().unwrap();
+        let fixture = crate::framexml::parse(
+            r#"<Ui>
+            <Font name="GameFontNormal" font="Fonts\FRIZQT__.TTF" virtual="true"><FontHeight><AbsValue val="12"/></FontHeight></Font>
+            <Font name="GameFontNormalSmall" font="Fonts\FRIZQT__.TTF" virtual="true"><FontHeight><AbsValue val="10"/></FontHeight></Font>
+            <Font name="GameFontHighlight" font="Fonts\FRIZQT__.TTF" virtual="true"><FontHeight><AbsValue val="12"/></FontHeight></Font>
+            <Font name="GameFontHighlightSmall" font="Fonts\FRIZQT__.TTF" virtual="true"><FontHeight><AbsValue val="10"/></FontHeight></Font>
+            <Button name="UIPanelButtonTemplate" virtual="true"><NormalFont inherits="GameFontHighlight"/></Button>
+            <Button name="UIPanelCloseButton" virtual="true"/>
+        </Ui>"#,
+        )
+        .unwrap();
+        assert!(crate::loader::load(&s, &fixture, &|_| None)
+            .errors
+            .is_empty());
+        s.run(STAGE).unwrap();
+        for file in FILES {
+            s.run(file).unwrap();
+        }
+        s.fire_event(
+            "ADDON_LOADED",
+            vec![ScriptValue::Str("KeldurnNarrator".into())],
+        );
+        s.fire_event("PLAYER_LOGIN", Vec::new());
+        assert_eq!(s.take_errors(), Vec::<String>::new());
+        s
+    }
+
+    fn played(s: &UiScript) -> Vec<String> {
+        s.eval::<Vec<String>>("return played").unwrap()
+    }
+
+    fn quest_panel(s: &mut UiScript, event: &str, id: u32) {
+        s.run(&format!("quest = {id}")).unwrap();
+        s.fire_event(event, Vec::new());
+    }
+
+    fn subtitle(s: &UiScript) -> String {
+        s.eval::<String>("return KeldurnNarratorHead.subtitle:GetText() or ''")
+            .unwrap()
+    }
+
+    #[test]
+    fn quests_queue_play_in_turn_and_show_their_cues() {
+        let mut s = addon();
+        quest_panel(&mut s, "QUEST_DETAIL", 2);
+        assert_eq!(played(&s), vec![format!("{Q}2.ogg")]);
+        assert!(s
+            .eval::<bool>("return KeldurnNarratorHead:IsShown()")
+            .unwrap());
+        s.tick(0.2);
+        assert_eq!(subtitle(&s), "first");
+        s.run("at[1] = 6").unwrap();
+        s.tick(0.2);
+        assert_eq!(subtitle(&s), "second");
+
+        // Another quest waits behind it, once however often its panel opens.
+        quest_panel(&mut s, "QUEST_DETAIL", 7);
+        quest_panel(&mut s, "QUEST_DETAIL", 7);
+        assert_eq!(played(&s).len(), 1);
+        assert_eq!(
+            s.eval::<i64>("return KeldurnNarrator.QueueLength()")
+                .unwrap(),
+            1
+        );
+
+        // The line ends: the next starts.
+        s.run("at[1] = nil").unwrap();
+        s.tick(0.3);
+        assert_eq!(played(&s), vec![format!("{Q}2.ogg"), format!("{Q}7.ogg")]);
+
+        // A turn-in with sex variants takes the player's (UnitSex 3: female).
+        quest_panel(&mut s, "QUEST_COMPLETE", 2);
+        s.run("at[2] = nil").unwrap();
+        s.tick(0.3);
+        assert_eq!(played(&s)[2], format!("{Q}2_t_f.ogg"));
+        s.tick(0.2);
+        assert_eq!(subtitle(&s), "she");
+
+        // A quest the pack lacks stays silent.
+        quest_panel(&mut s, "QUEST_DETAIL", 99);
+        assert_eq!(played(&s).len(), 3);
+        assert_eq!(s.take_errors(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn stop_clears_and_hides_and_the_commands_and_log_button_play() {
+        let mut s = addon();
+        quest_panel(&mut s, "QUEST_DETAIL", 2);
+        quest_panel(&mut s, "QUEST_DETAIL", 7);
+        s.run("SlashCmdList.KELDURNNARRATOR('stop')").unwrap();
+        assert_eq!(s.eval::<Vec<i64>>("return stopped").unwrap(), vec![1]);
+        assert_eq!(
+            s.eval::<i64>("return KeldurnNarrator.QueueLength()")
+                .unwrap(),
+            0
+        );
+        s.tick(0.5);
+        s.tick(0.7);
+        assert!(!s
+            .eval::<bool>("return KeldurnNarratorHead:IsShown()")
+            .unwrap());
+
+        s.run("SlashCmdList.KELDURNNARRATOR('q 7')").unwrap();
+        assert_eq!(played(&s).last().unwrap(), &format!("{Q}7.ogg"));
+        s.run("SlashCmdList.KELDURNNARRATOR('vol 40')").unwrap();
+        assert_eq!(s.eval::<f64>("return volume").unwrap(), 0.4);
+
+        s.run("KeldurnNarratorQuestLogButton:Click()").unwrap();
+        assert_eq!(played(&s).len(), 3, "the log's selected quest 7 again");
+        for cmd in [
+            "status",
+            "head",
+            "head",
+            "subs",
+            "lock",
+            "scale 1.2",
+            "reset",
+            "",
+            "next",
+            "replay",
+        ] {
+            s.run(&format!("SlashCmdList.KELDURNNARRATOR('{cmd}')"))
+                .unwrap();
+        }
+        assert_eq!(s.take_errors(), Vec::<String>::new());
+    }
+}

@@ -46,6 +46,17 @@ local function StartNext()
         KN.Debug("no file " .. item.path)
     end
     Remember()
+    if KN.OnLineChanged then KN.OnLineChanged() end
+end
+
+-- The line playing now and its handle, nil when idle.
+function KN.Current()
+    return current, handle
+end
+
+-- The waiting lines, first to play first (read only).
+function KN.Queue()
+    return queue
 end
 
 function KN.QueueLength()
@@ -82,6 +93,7 @@ function KN.Stop(clear)
     current, handle = nil, nil
     if clear then queue = {} end
     Remember()
+    if KN.OnLineChanged then KN.OnLineChanged() end
 end
 
 function KN.Next()
@@ -100,7 +112,13 @@ function KN.Restore()
     if not (KN.HasVoice and type(p) == "table" and p.handle) then return end
     if KeldurnVoiceState(p.handle) then
         current, handle, last = p.item, p.handle, p.item
+        -- the pack record (subtitles) was not saved; look it up again
+        if current.quest and KN.QuestItem then
+            local fresh = KN.QuestItem(current.quest, current.kind)
+            if fresh then current.entry = fresh.entry end
+        end
         Remember()
+        if KN.OnLineChanged then KN.OnLineChanged() end
     end
 end
 
