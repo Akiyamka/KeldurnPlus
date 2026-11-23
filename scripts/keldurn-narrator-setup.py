@@ -42,6 +42,7 @@ PACKS = {
 ADDON = "KeldurnNarrator"
 KEEP_IN_STATE = ["Data/AreaRuExtra.lua"]  # the player's own additions survive a reinstall
 CLIENT_INTERFACE = "11200"
+SCRIPT_MEMORY_KB = 131072  # 128 MB
 
 repo = Path(__file__).resolve().parent.parent
 common = Path(
@@ -100,7 +101,29 @@ def patch_toc(toc):
     text = toc.read_text(encoding="utf-8")
     text = re.sub(r"(?m)^## Interface:.*$", f"## Interface: {CLIENT_INTERFACE}", text)
     text = re.sub(r"(?m)^## Dependencies:\s*CatQuest\s*$", f"## Dependencies: {ADDON}", text)
+    # The packs' News.lua is CatQuest's "what's new" for its own window, written in Lua 5.1 (`#`),
+    # which the 1.12 grammar refuses; nothing here reads it.
+    text = re.sub(r"(?m)^News\.lua[ \t]*\r?\n?", "", text)
     toc.write_text(text, encoding="utf-8")
+
+
+def ensure_script_memory(state):
+    """Raise the UI's Lua memory cap (CVar scriptMemory, KB; 1.12's default is 48 MB) to at least
+    SCRIPT_MEMORY_KB in <state>/config.toml: the pack indexes alone take about 24 MB."""
+    config = state / "config.toml"
+    text = config.read_text(encoding="utf-8") if config.exists() else "[cvars]\n"
+    m = re.search(r'(?m)^scriptMemory\s*=\s*"(-?\d+)"\s*$', text)
+    if m and int(m.group(1)) >= SCRIPT_MEMORY_KB:
+        return
+    line = f'scriptMemory = "{SCRIPT_MEMORY_KB}"'
+    if m:
+        text = text[: m.start()] + line + text[m.end():]
+    elif re.search(r"(?m)^\[cvars\]\s*$", text):
+        text = re.sub(r"(?m)^\[cvars\]\s*$", "[cvars]\n" + line, text, count=1)
+    else:
+        text = text.rstrip("\n") + "\n[cvars]\n" + line + "\n"
+    config.write_text(text, encoding="utf-8")
+    say(f"set scriptMemory to {SCRIPT_MEMORY_KB} KB in {config}")
 
 
 def install_pack(name, archive, addons):
@@ -163,6 +186,7 @@ def main():
     for p in packs:
         install_pack(p, fetch(PACKS[p], args.downloads, args.offline), addons)
     install_addon(addons)
+    ensure_script_memory(args.state)
     say("done; restart the client fully (not /reload) so it sees new sound files")
 
 

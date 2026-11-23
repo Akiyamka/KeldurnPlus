@@ -82,6 +82,11 @@ local function Status()
     KN.Print("reading: quests " .. (KN.db.quests and "on" or "off") .. ", turn-ins " .. (KN.db.turnin and "on" or "off")
         .. ", volume " .. math.floor(KN.db.volume * 100 + 0.5) .. ", debug " .. (KN.db.debug and "on" or "off")
         .. ", queue " .. KN.QueueLength())
+    -- The whole UI's Lua memory against its cap (scriptMemory, KB): the pack indexes take ~24 MB.
+    local used = gcinfo()
+    local cap = tonumber(GetCVar and GetCVar("scriptMemory") or nil)
+    KN.Print("UI memory: " .. math.floor(used / 1024 + 0.5) .. " MB"
+        .. (cap and cap > 0 and (" of " .. math.floor(cap / 1024 + 0.5) .. " MB allowed") or ""))
 end
 
 local function Toggle(field, label)
