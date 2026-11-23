@@ -69,7 +69,9 @@ winit = { version = "0.30", default-features = false }
 fontdb = "0.23"
 # The mixer. Its `cpal` backend stays off on every target: `sound::output` is our own backend.
 # Keldurn stores some virtual .wav resources as FLAC; decoding follows the content signature.
-kira = { version = "0.12", default-features = false, features = ["mp3", "wav", "pcm", "adpcm", "flac"] }
+# Keldurn deviation: Ogg Vorbis, for voice-over files an addon ships loose (`KeldurnPlayVoice`)
+# and for `PlaySoundFile` on such a file; 1.12's FMOD 3 decodes WAV and MP3 alone.
+kira = { version = "0.12", default-features = false, features = ["mp3", "wav", "pcm", "adpcm", "flac", "ogg", "vorbis"] }
 # Aborts a debug build on an allocation in the audio IO callback or render pass; off in release.
 assert_no_alloc = "1.1"
 # `MediaSource`: our source raises kira's decode thread's QoS; must stay kira's version.

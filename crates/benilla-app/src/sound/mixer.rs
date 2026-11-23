@@ -481,7 +481,8 @@ fn freeverb_projection(p: &SoundProvider) -> (f64, f64, Decibels) {
     (feedback, damping, wet)
 }
 
-/// Decode audio-file bytes (WAV incl. IMA-ADPCM, MP3) into a ready-to-play SFX sound.
+/// Decode audio-file bytes (WAV incl. IMA-ADPCM, MP3, and as a Keldurn deviation FLAC and Ogg
+/// Vorbis) into a ready-to-play SFX sound.
 pub(crate) fn sfx_from_bytes(bytes: Vec<u8>) -> Result<StaticSoundData> {
     StaticSoundData::from_cursor(std::io::Cursor::new(bytes)).context("decoding sfx")
 }
@@ -1781,6 +1782,38 @@ pub(super) mod tests {
             plays_out(&mut manager, &h),
             "the stream ends at its last packet"
         );
+    }
+
+    /// A one-second synthesized tone, 22.05 kHz Ogg Vorbis, mono (440 Hz) and stereo (440/660 Hz),
+    /// encoded by libvorbis at its lowest quality: the shape of an addon's voice-over file.
+    pub(in crate::sound) const VORBIS_MONO: &[u8] = include_bytes!("testdata/tone-mono.ogg");
+    pub(in crate::sound) const VORBIS_STEREO: &[u8] = include_bytes!("testdata/tone-stereo.ogg");
+
+    /// Keldurn deviation: Ogg Vorbis decodes whole, as `PlaySoundFile` plays a file, and opens as
+    /// a decode-stream that knows its length and plays out, as `KeldurnPlayVoice` plays one; a
+    /// mono file and a stereo one, each to a real tone and not to silence.
+    #[test]
+    fn ogg_vorbis_decodes_whole_and_streams() {
+        for (name, bytes) in [("mono", VORBIS_MONO), ("stereo", VORBIS_STEREO)] {
+            let sfx = sfx_from_bytes(bytes.to_vec()).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            let secs = sfx.duration().as_secs_f64();
+            assert!((secs - 1.0).abs() < 0.05, "{name}: decoded {secs} s");
+            let peak = sfx
+                .frames
+                .iter()
+                .map(|f| f.left.abs().max(f.right.abs()))
+                .fold(0.0f32, f32::max);
+            assert!(peak > 0.1, "{name}: a tone, not silence (peak {peak})");
+
+            let stream =
+                stream_from_bytes(bytes.to_vec()).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            let secs = stream.duration().as_secs_f64();
+            assert!((secs - 1.0).abs() < 0.05, "{name}: streams {secs} s");
+            let mut manager = mock_manager();
+            let mut h = manager.play(stream).expect("play");
+            assert!(plays_out(&mut manager, &h), "{name}: the stream ends");
+            assert!(h.pop_error().is_none(), "{name}: no decode error");
+        }
     }
 
     /// The install's one track that symphonia 0.6 over-counts ends, played from its last second.
