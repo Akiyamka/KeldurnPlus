@@ -8,7 +8,7 @@ local SUB_FONT = "Fonts\\ARIALN.TTF"
 local NARRATOR_ICON = "Interface\\Icons\\INV_Misc_Book_09"
 local TICK = 0.1         -- seconds between redraws while a line plays
 local LINGER = 1.0       -- seconds the window stays after the queue runs dry
-local HEAD_DEFAULTS = { shown = true, locked = false, scale = 1, subs = true,
+local HEAD_DEFAULTS = { shown = true, locked = false, scale = 0.8, subs = true,
                         point = "BOTTOM", relPoint = "BOTTOM", x = 0, y = 190 }
 
 local head = CreateFrame("Frame", "KeldurnNarratorHead", UIParent)
@@ -91,12 +91,45 @@ local close = CreateFrame("Button", nil, head, "UIPanelCloseButton")
 close:SetPoint("TOPRIGHT", head, "TOPRIGHT", 0, 0)
 close:SetScript("OnClick", function() KN.Stop(true) end)
 
+-- Pause / resume, left of the close button; hidden on a client without the pause verbs.
+local pauseButton = CreateFrame("Button", nil, head, "UIPanelButtonTemplate")
+pauseButton:SetWidth(30)
+pauseButton:SetHeight(20)
+pauseButton:SetPoint("RIGHT", close, "LEFT", 2, 0)
+pauseButton:SetText("||")
+pauseButton:SetScript("OnClick", function() KN.TogglePause() end)
+pauseButton:SetScript("OnEnter", function()
+    GameTooltip:SetOwner(this, "ANCHOR_TOP")
+    GameTooltip:AddLine(KN.IsPaused() and "Resume" or "Pause")
+    GameTooltip:Show()
+end)
+pauseButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+-- Next: shown only while another line waits in the queue.
 local nextButton = CreateFrame("Button", nil, head, "UIPanelButtonTemplate")
 nextButton:SetWidth(30)
 nextButton:SetHeight(20)
-nextButton:SetPoint("RIGHT", close, "LEFT", 2, 0)
+nextButton:SetPoint("RIGHT", pauseButton, "LEFT", 0, 0)
 nextButton:SetText(">>")
 nextButton:SetScript("OnClick", function() KN.Next() end)
+nextButton:SetScript("OnEnter", function()
+    GameTooltip:SetOwner(this, "ANCHOR_TOP")
+    GameTooltip:AddLine("Next in the queue")
+    GameTooltip:Show()
+end)
+nextButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
+nextButton:Hide()
+head.pause, head.next = pauseButton, nextButton
+
+local function Buttons()
+    if KN.CanPause() then
+        pauseButton:SetText(KN.IsPaused() and ">" or "||")
+        pauseButton:Show()
+    else
+        pauseButton:Hide()
+    end
+    if KN.QueueLength() > 0 then nextButton:Show() else nextButton:Hide() end
+end
 
 local function Clock(s)
     s = math.floor((s or 0) + 0.5)
@@ -164,6 +197,7 @@ local function Redraw()
     timeText:SetText(Clock(pos) .. " / " .. Clock(dur))
     local n = KN.QueueLength()
     queueText:SetText(n > 0 and ("+" .. n) or "")
+    Buttons()
     if KN.db.head.subs then
         subText:SetText(CueAt(item, pos) or "")
     else
@@ -287,6 +321,11 @@ events:SetScript("OnEvent", function()
     if type(KN.db.head) ~= "table" then KN.db.head = {} end
     for k, v in pairs(HEAD_DEFAULTS) do
         if KN.db.head[k] == nil then KN.db.head[k] = v end
+    end
+    -- 0.3: the default scale went from 1 to 0.8; a window still at the old default follows it.
+    if not KN.db.head.layout then
+        if KN.db.head.scale == 1 then KN.db.head.scale = HEAD_DEFAULTS.scale end
+        KN.db.head.layout = 2
     end
     Place()
     if KN.Current() then KN.OnLineChanged() end

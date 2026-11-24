@@ -5,6 +5,7 @@ local KN = KeldurnNarrator
 
 local queue = {}
 local current, handle, last
+local paused = false
 
 local POLL = 0.25  -- seconds between KeldurnVoiceState reads
 
@@ -34,7 +35,7 @@ local function Describe(item)
 end
 
 local function StartNext()
-    current, handle = nil, nil
+    current, handle, paused = nil, nil, false
     while table.getn(queue) > 0 do
         local item = table.remove(queue, 1)
         local h = KeldurnPlayVoice(item.path)
@@ -90,9 +91,30 @@ end
 
 function KN.Stop(clear)
     if handle then KeldurnStopVoice(handle, 150) end
-    current, handle = nil, nil
+    current, handle, paused = nil, nil, false
     if clear then queue = {} end
     Remember()
+    if KN.OnLineChanged then KN.OnLineChanged() end
+end
+
+-- Pause holds the line where it is (the client keeps its position); resume goes on from there.
+-- Needs KeldurnPauseVoice/KeldurnResumeVoice, which older client builds lack.
+function KN.CanPause()
+    return KeldurnPauseVoice ~= nil and KeldurnResumeVoice ~= nil
+end
+
+function KN.IsPaused()
+    return paused
+end
+
+function KN.TogglePause()
+    if not (handle and KN.CanPause()) then return end
+    if paused then
+        KeldurnResumeVoice(handle, 120)
+    else
+        KeldurnPauseVoice(handle, 120)
+    end
+    paused = not paused
     if KN.OnLineChanged then KN.OnLineChanged() end
 end
 
@@ -110,8 +132,10 @@ function KN.Restore()
     local p = KN.db and KN.db.playing
     KN.db.playing = nil
     if not (KN.HasVoice and type(p) == "table" and p.handle) then return end
-    if KeldurnVoiceState(p.handle) then
+    local playing, _, _, held = KeldurnVoiceState(p.handle)
+    if playing then
         current, handle, last = p.item, p.handle, p.item
+        paused = held and true or false
         -- the pack record (subtitles) was not saved; look it up again
         if current.quest and KN.QuestItem then
             local fresh = KN.QuestItem(current.quest, current.kind)

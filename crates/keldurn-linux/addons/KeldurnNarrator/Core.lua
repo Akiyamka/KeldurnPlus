@@ -6,7 +6,7 @@
 KeldurnNarrator = KeldurnNarrator or {}
 local KN = KeldurnNarrator
 
-KN.VERSION = "0.2.0"
+KN.VERSION = "0.3.0"
 KN.QUEST_DIR = "Interface\\AddOns\\CatQuest_Voices\\Sounds\\q\\"
 KN.BOOK_DIR = "Interface\\AddOns\\CatQuest_Books\\Sounds\\b\\"
 
@@ -67,7 +67,7 @@ end
 
 local function Help()
     KN.Print("KeldurnNarrator (" .. KN.VERSION .. ") commands:")
-    KN.Print("/kn stop - stop and clear the queue;  /kn next - skip to the next line;  /kn replay - play the last line again")
+    KN.Print("/kn stop - stop and clear the queue;  /kn pause - pause / resume;  /kn next - skip to the next line;  /kn replay - play the last line again")
     KN.Print("/kn vol 0-100 - voice volume (now " .. math.floor(KN.db.volume * 100 + 0.5) .. ");  /kn q <questID> [t] - play a quest (t = turn-in)")
     KN.Print("/kn quests | /kn turnin - toggle reading quests / turn-ins;  /kn debug - toggle chat diagnostics;  /kn status")
     KN.Print("/kn head - window on/off;  /kn subs - subtitles on/off;  /kn lock - lock the window;  /kn scale 0.5-2;  /kn reset - window position")
@@ -104,6 +104,8 @@ SlashCmdList["KELDURNNARRATOR"] = function(msg)
     cmd = string.lower(cmd or "")
     if cmd == "stop" then
         KN.Stop(true)
+    elseif cmd == "pause" then
+        KN.TogglePause()
     elseif cmd == "next" then
         KN.Next()
     elseif cmd == "replay" then
