@@ -676,6 +676,13 @@ mod narrator_addon_tests {
         );
         s.run("KeldurnNarratorHead.pause:Click()").unwrap();
         assert!(s.eval::<bool>("return held[1] == nil").unwrap());
+        s.tick(0.2);
+        // Four bars in the source draw two: "||" is game text's escape for one "|".
+        assert_eq!(
+            s.eval::<String>("return KeldurnNarratorHead.pause:GetText()")
+                .unwrap(),
+            "||||"
+        );
 
         // The line ends: the next starts.
         s.run("at[1] = nil").unwrap();

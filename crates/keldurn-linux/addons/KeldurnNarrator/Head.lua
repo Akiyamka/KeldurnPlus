@@ -96,7 +96,8 @@ local pauseButton = CreateFrame("Button", nil, head, "UIPanelButtonTemplate")
 pauseButton:SetWidth(30)
 pauseButton:SetHeight(20)
 pauseButton:SetPoint("RIGHT", close, "LEFT", 2, 0)
-pauseButton:SetText("||")
+-- "||" is the escape for one "|" in game text: four draw two.
+pauseButton:SetText("||||")
 pauseButton:SetScript("OnClick", function() KN.TogglePause() end)
 pauseButton:SetScript("OnEnter", function()
     GameTooltip:SetOwner(this, "ANCHOR_TOP")
@@ -123,7 +124,7 @@ head.pause, head.next = pauseButton, nextButton
 
 local function Buttons()
     if KN.CanPause() then
-        pauseButton:SetText(KN.IsPaused() and ">" or "||")
+        pauseButton:SetText(KN.IsPaused() and ">" or "||||")
         pauseButton:Show()
     else
         pauseButton:Hide()
