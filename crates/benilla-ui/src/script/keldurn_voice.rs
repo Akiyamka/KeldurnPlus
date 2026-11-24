@@ -8,9 +8,13 @@
 //!   or nil when the path names no file. Raises a usage error for a non-string path.
 //! - `KeldurnStopVoice(handle [, fadeMs])`: stops the line, fading over `fadeMs` (default a
 //!   de-click). An unknown or finished handle, or a nil one, is a no-op.
-//! - `KeldurnVoiceState(handle)`: `1, positionSec, durationSec` while the line plays (the
-//!   duration nil when the file does not say), a lone nil once it is finished, stopped or unknown.
-//!   A line queued this frame reads `1, 0, nil` until the app opens it.
+//! - `KeldurnPauseVoice(handle [, fadeMs])` and `KeldurnResumeVoice(handle [, fadeMs])`: hold the
+//!   line where it is and go on from there; a paused line keeps its handle, its position and its
+//!   place on the device. An unknown or finished handle is a no-op.
+//! - `KeldurnVoiceState(handle)`: `1, positionSec, durationSec, paused` while the line plays or
+//!   is paused (the duration nil when the file does not say, `paused` 1 or nil), a lone nil once
+//!   it is finished, stopped or unknown. A line queued this frame reads `1, 0, nil` until the app
+//!   opens it.
 //! - `KeldurnSetVoiceVolume(v)`: the channel's gain, 0 to 1, applied to the lines playing now as
 //!   well; the master volume and the sound toggle multiply in, no category slider does.
 //!
@@ -34,6 +38,10 @@ pub enum VoiceRequest {
     Play { handle: u32, path: String },
     /// `KeldurnStopVoice(handle, fadeMs)`.
     Stop { handle: u32, fade_ms: u32 },
+    /// `KeldurnPauseVoice(handle, fadeMs)`.
+    Pause { handle: u32, fade_ms: u32 },
+    /// `KeldurnResumeVoice(handle, fadeMs)`.
+    Resume { handle: u32, fade_ms: u32 },
     /// `KeldurnSetVoiceVolume(v)`, clamped to `0..=1`.
     Volume(f32),
 }
@@ -57,6 +65,8 @@ pub struct VoiceState {
     pub position: f64,
     /// The file's length in seconds, `None` until known.
     pub duration: Option<f64>,
+    /// Held by `KeldurnPauseVoice`, its position standing still.
+    pub paused: bool,
 }
 
 impl LiveQuery for VoiceStateQuery {
@@ -83,12 +93,60 @@ fn handle_arg(lua: &Lua, v: Value) -> Option<u32> {
     (n >= 1.0 && n <= f64::from(u32::MAX) && n.fract() == 0.0).then_some(n as u32)
 }
 
-/// Whether the VM's own queue still holds `handle`'s play, not yet drained, and no stop after it.
-fn queued(model: &Model, handle: u32) -> Option<bool> {
-    model.voice_queue.iter().rev().find_map(|r| match r {
-        VoiceRequest::Play { handle: h, .. } if *h == handle => Some(true),
-        VoiceRequest::Stop { handle: h, .. } if *h == handle => Some(false),
-        _ => None,
+/// What the VM's own queue, not yet drained, says of `handle`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pending {
+    /// A stop is queued after everything else: the line is gone.
+    Stopped,
+    /// Its play is still queued: it reads as just started, held if a pause follows the play.
+    Queued { paused: bool },
+    /// Only a pause or a resume is queued: the host's state with that held bit.
+    Held(bool),
+}
+
+/// The latest queued call on `handle`, read back to its play: `None` when the queue holds none.
+fn pending(model: &Model, handle: u32) -> Option<Pending> {
+    let mut held = None;
+    for r in model.voice_queue.iter().rev() {
+        match *r {
+            VoiceRequest::Stop { handle: h, .. } if h == handle => return Some(Pending::Stopped),
+            VoiceRequest::Play { handle: h, .. } if h == handle => {
+                return Some(Pending::Queued {
+                    paused: held.unwrap_or(false),
+                })
+            }
+            VoiceRequest::Pause { handle: h, .. } if h == handle => {
+                held.get_or_insert(true);
+            }
+            VoiceRequest::Resume { handle: h, .. } if h == handle => {
+                held.get_or_insert(false);
+            }
+            _ => {}
+        }
+    }
+    held.map(Pending::Held)
+}
+
+/// A fade argument in milliseconds, clamped to `0..=MAX_FADE_MS`; anything else is 0.
+fn fade_arg(lua: &Lua, fade: Value) -> u32 {
+    super::binding_abi::is_number(lua, fade)
+        .filter(|ms| ms.is_finite())
+        .map_or(0, |ms| ms.clamp(0.0, f64::from(MAX_FADE_MS)) as u32)
+}
+
+/// A verb that takes `(handle [, fadeMs])` and queues `make(handle, fadeMs)`; a bad handle is a
+/// no-op.
+fn handle_verb(lua: &Lua, make: fn(u32, u32) -> VoiceRequest) -> mlua::Result<mlua::Function> {
+    lua.create_function(move |lua, (handle, fade): (Value, Value)| {
+        let Some(handle) = handle_arg(lua, handle) else {
+            return Ok(());
+        };
+        let fade_ms = fade_arg(lua, fade);
+        lua.app_data_mut::<Model>()
+            .expect("model app_data")
+            .voice_queue
+            .push(make(handle, fade_ms));
+        Ok(())
     })
 }
 
@@ -117,18 +175,23 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     g.set(
         "KeldurnStopVoice",
-        lua.create_function(|lua, (handle, fade): (Value, Value)| {
-            let Some(handle) = handle_arg(lua, handle) else {
-                return Ok(());
-            };
-            let fade_ms = super::binding_abi::is_number(lua, fade)
-                .filter(|ms| ms.is_finite())
-                .map_or(0, |ms| ms.clamp(0.0, f64::from(MAX_FADE_MS)) as u32);
-            lua.app_data_mut::<Model>()
-                .expect("model app_data")
-                .voice_queue
-                .push(VoiceRequest::Stop { handle, fade_ms });
-            Ok(())
+        handle_verb(lua, |handle, fade_ms| VoiceRequest::Stop {
+            handle,
+            fade_ms,
+        })?,
+    )?;
+    g.set(
+        "KeldurnPauseVoice",
+        handle_verb(lua, |handle, fade_ms| VoiceRequest::Pause {
+            handle,
+            fade_ms,
+        })?,
+    )?;
+    g.set(
+        "KeldurnResumeVoice",
+        handle_verb(lua, |handle, fade_ms| VoiceRequest::Resume {
+            handle,
+            fade_ms,
         })?,
     )?;
     g.set(
@@ -137,20 +200,24 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(handle) = handle_arg(lua, handle) else {
                 return Value::Nil.into_lua_multi(lua);
             };
-            let pending = queued(
+            let pending = pending(
                 &lua.app_data_ref::<Model>().expect("model app_data"),
                 handle,
             );
             let state = match pending {
-                Some(true) => Some(VoiceState {
+                Some(Pending::Stopped) => None,
+                Some(Pending::Queued { paused }) => Some(VoiceState {
                     position: 0.0,
                     duration: None,
+                    paused,
                 }),
-                Some(false) => None,
+                Some(Pending::Held(paused)) => {
+                    ask(lua, &VoiceStateQuery(handle)).map(|s| VoiceState { paused, ..s })
+                }
                 None => ask(lua, &VoiceStateQuery(handle)),
             };
             match state {
-                Some(s) => (1, s.position, s.duration).into_lua_multi(lua),
+                Some(s) => (1, s.position, s.duration, s.paused.then_some(1)).into_lua_multi(lua),
                 None => Value::Nil.into_lua_multi(lua),
             }
         })?,
@@ -285,6 +352,7 @@ mod tests {
             VoiceState {
                 position: 2.5,
                 duration: Some(31.0),
+                paused: false,
             },
         );
         host.playing.insert(
@@ -292,6 +360,7 @@ mod tests {
             VoiceState {
                 position: 1.0,
                 duration: None,
+                paused: false,
             },
         );
         let read = |s: &mut UiScript, host: &mut Host, code: &str| -> String {
@@ -311,7 +380,7 @@ mod tests {
                 s.arity("KeldurnVoiceState(9)").unwrap(),
                 s.arity("KeldurnVoiceState(7)").unwrap()
             )),
-            (1, 3)
+            (1, 4)
         );
 
         // A play the app has not drained reads as just started; a stop after it, as stopped,
@@ -342,6 +411,82 @@ mod tests {
         );
         // Drained, the host answers again.
         assert_eq!(read(&mut s, &mut host, &at("7")), "1 2.5 31");
+    }
+
+    /// A pause and a resume queue as a stop does; the state's fourth value is the held bit, the
+    /// host's, or the latest pause or resume still in the VM's queue, a play queued with them
+    /// included.
+    #[test]
+    fn pause_and_resume_queue_and_read_back_as_held() {
+        let mut s = UiScript::new().unwrap();
+        let mut host = host();
+        host.playing.insert(
+            7,
+            VoiceState {
+                position: 4.0,
+                duration: Some(10.0),
+                paused: true,
+            },
+        );
+        let read = |s: &mut UiScript, host: &mut Host, h: &str| -> String {
+            s.hosted(host, |s| {
+                s.eval::<String>(&format!(
+                    "local p, pos, dur, held = KeldurnVoiceState({h})
+                     return tostring(p) .. ' ' .. tostring(pos) .. ' ' .. tostring(held)"
+                ))
+                .unwrap()
+            })
+        };
+        assert_eq!(
+            read(&mut s, &mut host, "7"),
+            "1 4 1",
+            "the host's held line"
+        );
+        s.run("KeldurnResumeVoice(7)").unwrap();
+        assert_eq!(read(&mut s, &mut host, "7"), "1 4 nil", "a queued resume");
+        s.run("KeldurnPauseVoice(7, 200)").unwrap();
+        assert_eq!(read(&mut s, &mut host, "7"), "1 4 1", "the later call wins");
+        let h = s.hosted(&mut host, |s| {
+            s.eval::<f64>(
+                r#"return KeldurnPlayVoice("Interface\\AddOns\\V\\Sounds\\q\\2_t_f.ogg")"#,
+            )
+            .unwrap() as u32
+        });
+        s.run(&format!("KeldurnPauseVoice({h})")).unwrap();
+        assert_eq!(
+            read(&mut s, &mut host, &h.to_string()),
+            "1 0 1",
+            "queued, then held"
+        );
+        s.run("KeldurnPauseVoice(nil); KeldurnResumeVoice(0); KeldurnPauseVoice(9, 99999)")
+            .unwrap();
+        assert_eq!(
+            s.take_voice_requests(),
+            vec![
+                VoiceRequest::Resume {
+                    handle: 7,
+                    fade_ms: 0
+                },
+                VoiceRequest::Pause {
+                    handle: 7,
+                    fade_ms: 200
+                },
+                VoiceRequest::Play {
+                    handle: h,
+                    path: "Interface\\AddOns\\V\\Sounds\\q\\2_t_f.ogg".into()
+                },
+                VoiceRequest::Pause {
+                    handle: h,
+                    fade_ms: 0
+                },
+                VoiceRequest::Pause {
+                    handle: 9,
+                    fade_ms: super::MAX_FADE_MS
+                },
+            ]
+        );
+        assert_eq!(s.arity("KeldurnPauseVoice(1)").unwrap(), 0);
+        assert_eq!(s.arity("KeldurnResumeVoice(1)").unwrap(), 0);
     }
 
     /// A stop takes an optional fade, clamped to the channel's ceiling, and ignores a handle that
@@ -421,7 +566,10 @@ mod narrator_addon_tests {
         played, stopped, at = {}, {}, {}
         KeldurnPlayVoice = function(p) table.insert(played, p); local h = table.getn(played); at[h] = 0; return h end
         KeldurnStopVoice = function(h) table.insert(stopped, h); at[h] = nil end
-        KeldurnVoiceState = function(h) if at[h] then return 1, at[h], 10 end end
+        held = {}
+        KeldurnPauseVoice = function(h) held[h] = true end
+        KeldurnResumeVoice = function(h) held[h] = nil end
+        KeldurnVoiceState = function(h) if at[h] then return 1, at[h], 10, held[h] and 1 or nil end end
         KeldurnSetVoiceVolume = function(v) volume = v end
         quest = nil
         GetQuestID = function() return quest end
@@ -505,11 +653,38 @@ mod narrator_addon_tests {
                 .unwrap(),
             1
         );
+        // Next shows while a line waits; the window opens at its 0.8 default scale.
+        s.tick(0.2);
+        assert!(s
+            .eval::<bool>("return KeldurnNarratorHead.next:IsShown()")
+            .unwrap());
+        let scale = s
+            .eval::<f64>("return KeldurnNarratorHead:GetScale()")
+            .unwrap();
+        assert!((scale - 0.8).abs() < 1e-6, "{scale}");
+
+        // Pause holds the line: the queue does not move on, the button offers to resume.
+        s.run("KeldurnNarratorHead.pause:Click()").unwrap();
+        assert!(s.eval::<bool>("return held[1] == true").unwrap());
+        s.run("at[1] = nil; at[1] = 6").unwrap();
+        s.tick(0.3);
+        assert_eq!(played(&s).len(), 1);
+        assert_eq!(
+            s.eval::<String>("return KeldurnNarratorHead.pause:GetText()")
+                .unwrap(),
+            ">"
+        );
+        s.run("KeldurnNarratorHead.pause:Click()").unwrap();
+        assert!(s.eval::<bool>("return held[1] == nil").unwrap());
 
         // The line ends: the next starts.
         s.run("at[1] = nil").unwrap();
         s.tick(0.3);
         assert_eq!(played(&s), vec![format!("{Q}2.ogg"), format!("{Q}7.ogg")]);
+        s.tick(0.2);
+        assert!(!s
+            .eval::<bool>("return KeldurnNarratorHead.next:IsShown()")
+            .unwrap());
 
         // A turn-in with sex variants takes the player's (UnitSex 3: female).
         quest_panel(&mut s, "QUEST_COMPLETE", 2);
@@ -570,6 +745,8 @@ mod narrator_addon_tests {
             "scale 1.2",
             "reset",
             "",
+            "pause",
+            "pause",
             "next",
             "replay",
         ] {

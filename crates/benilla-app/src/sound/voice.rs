@@ -16,6 +16,9 @@
 //!   does, but no kit cap or bus cap refuses it.
 //! - **Loading screens.** Not held by [`super::SoundConfig::world_hold`]: a line starts under the
 //!   loading cover and plays on through it. Leaving the world stops every line.
+//! - **Pause.** `KeldurnPauseVoice` holds a line on the device where it is, its handle and its
+//!   position kept, and `KeldurnResumeVoice` goes on from there; a pause that comes while the line
+//!   still opens holds it from its first frame.
 //! - **`/reload`.** The channel is the app's, not the VM's, so a line plays on through a reload,
 //!   and its handle, which the process-wide counter never hands out again, still reads and stops
 //!   it from the new VM.
@@ -113,8 +116,13 @@ impl VoiceSource {
 
 /// One line, from its open to its end.
 enum Line {
-    /// Opening on the IO pool; dropping the task abandons the open.
-    Opening { path: String, task: Task<Opened> },
+    /// Opening on the IO pool; dropping the task abandons the open. `paused`: held from the
+    /// start, a pause having come before the open landed.
+    Opening {
+        path: String,
+        task: Task<Opened>,
+        paused: bool,
+    },
     /// Started on the device; the handle boxed, as it is most of the line's size.
     Playing {
         path: String,
@@ -128,15 +136,20 @@ impl VoiceChannel {
     /// its handle; a finished, stopped or unknown one is `None`.
     fn state(&self, id: u32) -> Option<VoiceState> {
         match self.lines.get(&id)? {
-            Line::Opening { .. } => Some(VoiceState {
+            Line::Opening { paused, .. } => Some(VoiceState {
                 position: 0.0,
                 duration: None,
+                paused: *paused,
             }),
             Line::Playing {
                 handle, duration, ..
             } => (handle.state() != PlaybackState::Stopped).then(|| VoiceState {
                 position: handle.position(),
                 duration: *duration,
+                paused: matches!(
+                    handle.state(),
+                    PlaybackState::Pausing | PlaybackState::Paused
+                ),
             }),
         }
     }
@@ -144,7 +157,12 @@ impl VoiceChannel {
     /// Open line `id` with `open` on the IO pool; it starts the frame it lands ([`Self::land`]).
     fn begin(&mut self, id: u32, path: String, open: impl FnOnce() -> Opened + Send + 'static) {
         let task = IoTaskPool::get().spawn(async move { open() });
-        if let Some(old) = self.lines.insert(id, Line::Opening { path, task }) {
+        let opening = Line::Opening {
+            path,
+            task,
+            paused: false,
+        };
+        if let Some(old) = self.lines.insert(id, opening) {
             // A handle is never handed out twice; should one be, the older line goes.
             stop_line(old, 0);
         }
@@ -155,6 +173,23 @@ impl VoiceChannel {
     fn stop(&mut self, id: u32, fade_ms: u32) {
         if let Some(line) = self.lines.remove(&id) {
             stop_line(line, fade_ms);
+        }
+    }
+
+    /// `KeldurnPauseVoice` (`paused`) and `KeldurnResumeVoice`: hold the line where it is, or go
+    /// on from there, over `fade_ms` (a de-click at 0); a line still opening starts held or not.
+    /// An unknown handle is a no-op.
+    fn set_paused(&mut self, id: u32, paused: bool, fade_ms: u32) {
+        match self.lines.get_mut(&id) {
+            Some(Line::Opening { paused: held, .. }) => *held = paused,
+            Some(Line::Playing { handle, .. }) => {
+                if paused {
+                    handle.pause(tween(fade_ms));
+                } else {
+                    handle.resume(tween(fade_ms));
+                }
+            }
+            None => {}
         }
     }
 
@@ -190,16 +225,25 @@ impl VoiceChannel {
             .map(|(&id, _)| id)
             .collect();
         for id in opening {
-            let Some(Line::Opening { path, mut task }) = self.lines.remove(&id) else {
+            let Some(Line::Opening {
+                path,
+                mut task,
+                paused,
+            }) = self.lines.remove(&id)
+            else {
                 continue;
             };
             let Some(opened) = block_on(future::poll_once(&mut task)) else {
-                self.lines.insert(id, Line::Opening { path, task });
+                self.lines.insert(id, Line::Opening { path, task, paused });
                 continue;
             };
             let started = opened.and_then(|data| {
                 let secs = data.duration().as_secs_f64();
-                let handle = play(data.volume(mixer::amp_to_db(self.volume)))?;
+                let mut handle = play(data.volume(mixer::amp_to_db(self.volume)))?;
+                if paused {
+                    // Held before it was heard: no fade, so not a sample of it plays.
+                    handle.pause(mixer::fade(0));
+                }
                 Ok((handle, (secs > 0.0).then_some(secs)))
             });
             match started {
@@ -245,15 +289,19 @@ impl VoiceChannel {
     }
 }
 
+/// A fade over `fade_ms`, a de-click at 0.
+fn tween(fade_ms: u32) -> kira::Tween {
+    if fade_ms == 0 {
+        mixer::declick()
+    } else {
+        mixer::fade(u64::from(fade_ms))
+    }
+}
+
 /// Release `line` to stop on the device, fading over `fade_ms` (a de-click at 0).
 fn stop_line(line: Line, fade_ms: u32) {
     if let Line::Playing { mut handle, .. } = line {
-        let tween = if fade_ms == 0 {
-            mixer::declick()
-        } else {
-            mixer::fade(u64::from(fade_ms))
-        };
-        handle.stop(tween);
+        handle.stop(tween(fade_ms));
     }
 }
 
@@ -296,6 +344,10 @@ fn voice_channel(
                     voices.begin(handle, path, move || source.open(&open_path));
                 }
                 VoiceRequest::Stop { handle, fade_ms } => voices.stop(handle, fade_ms),
+                VoiceRequest::Pause { handle, fade_ms } => voices.set_paused(handle, true, fade_ms),
+                VoiceRequest::Resume { handle, fade_ms } => {
+                    voices.set_paused(handle, false, fade_ms)
+                }
                 VoiceRequest::Volume(volume) => voices.set_volume(volume),
             }
         }
@@ -455,7 +507,8 @@ mod tests {
             voices.state(41),
             Some(VoiceState {
                 position: 0.0,
-                duration: None
+                duration: None,
+                paused: false
             }),
             "opening"
         );
@@ -479,6 +532,50 @@ mod tests {
         assert!(voices.lines.is_empty(), "reaped");
         assert_eq!(voices.live(), 0);
         assert_eq!(voices.state(99), None, "an unknown handle");
+    }
+
+    /// A pause holds a playing line where it is, its position standing still, and a resume goes on
+    /// from there; a pause while the line still opens holds it from its first frame.
+    #[test]
+    fn a_pause_holds_the_position_and_a_resume_goes_on() {
+        IoTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let (_dir, source) = addons();
+        let mut voices = VoiceChannel::default();
+        let mut manager = mock_manager();
+        for id in [1, 2] {
+            let s = source.clone();
+            voices.begin(id, PATH.into(), move || s.open(PATH));
+        }
+        voices.set_paused(2, true, 0);
+        assert!(
+            voices.state(2).is_some_and(|s| s.paused),
+            "held while opening"
+        );
+        land_all(&mut voices, &mut manager);
+        pump(&mut manager, 60);
+        let held = voices.state(2).expect("held, not gone");
+        assert!(held.paused && held.position < 0.01, "{held:?}");
+
+        voices.set_paused(1, true, 0);
+        pump(&mut manager, 20);
+        let a = voices.state(1).expect("held, not gone");
+        assert!(a.paused && a.position > 0.05, "{a:?}");
+        pump(&mut manager, 80);
+        let b = voices.state(1).expect("still held");
+        assert!((b.position - a.position).abs() < 1e-6, "{a:?} then {b:?}");
+        voices.reap();
+        assert_eq!(voices.lines.len(), 2, "a held line is not reaped");
+
+        voices.set_paused(1, false, 0);
+        pump(&mut manager, 60);
+        let c = voices.state(1).expect("playing again");
+        assert!(
+            !c.paused && c.position > b.position + 0.05,
+            "{b:?} then {c:?}"
+        );
+        voices.set_paused(77, true, 0);
+        voices.stop_all(0);
+        assert!(voices.lines.is_empty());
     }
 
     /// A stop takes the line at once, playing or still opening, and a stop of an unknown handle

@@ -28,6 +28,8 @@ const BEYOND_1_12: &[&str] = &[
     // beside 1.12's PlaySoundFile, which answers no handle.
     "KeldurnPlayVoice",
     "KeldurnStopVoice",
+    "KeldurnPauseVoice",
+    "KeldurnResumeVoice",
     "KeldurnVoiceState",
     "KeldurnSetVoiceVolume",
 ];
