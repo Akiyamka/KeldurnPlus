@@ -178,6 +178,11 @@ local function ShowSpeaker(item)
 end
 
 local function Describe(item)
+    if item.kind == "book" then
+        local title = item.title or "Book"
+        if item.page and item.page > 1 then title = title .. ", page " .. item.page end
+        return "Narrator", title
+    end
     local title = item.title
     if not title and item.quest then title = "Quest " .. item.quest end
     if item.kind == "complete" then title = (title or "") .. " (turn-in)" end

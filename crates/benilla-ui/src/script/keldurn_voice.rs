@@ -550,10 +550,12 @@ mod tests {
 mod narrator_addon_tests {
     use crate::script::{ScriptValue, UiScript};
 
-    const FILES: [&str; 5] = [
+    const FILES: [&str; 7] = [
         include_str!("../../../keldurn-plus/addons/KeldurnNarrator/Core.lua"),
         include_str!("../../../keldurn-plus/addons/KeldurnNarrator/Player.lua"),
+        include_str!("../../../keldurn-plus/addons/KeldurnNarrator/BookMatch.lua"),
         include_str!("../../../keldurn-plus/addons/KeldurnNarrator/Quests.lua"),
+        include_str!("../../../keldurn-plus/addons/KeldurnNarrator/Books.lua"),
         include_str!("../../../keldurn-plus/addons/KeldurnNarrator/Head.lua"),
         include_str!("../../../keldurn-plus/addons/KeldurnNarrator/QuestLog.lua"),
     ];
@@ -578,7 +580,17 @@ mod narrator_addon_tests {
         QuestLogFrame:CreateTexture("QuestLogCountLeft")
         GetQuestLogSelection = function() return 1 end
         KeldurnGetQuestLogID = function(i) if i == 1 then return 7 end end
-        CatQuestVoicePack = { quests = {
+        UnitName = function(u) if u == "player" then return "Fusionfox" end end
+        page, pageNo = nil, 1
+        ItemTextGetText = function() return page end
+        ItemTextGetItem = function() return "Star Tome" end
+        ItemTextGetPage = function() return pageNo end
+        -- The generated Data/BooksEN.lua's table: an English page's letters' hash -> the pack page.
+        KeldurnNarratorData = { BookAliasEN = { ["b9d2450f"] = "0000beef", ["8649f636"] = { "dead0000", "0000cafe" } } }
+        CatQuestVoicePack = { books = {
+            ["0000beef"] = { d = 5, v = "narrator", c = { x = { { 0, "book" } } } },
+            ["0000cafe"] = { d = 6, g = 1, v = "narrator", c = { m = { { 0, "his" } }, f = { { 0, "hers" } } } },
+        }, quests = {
             [2] = { d = 10, v = "narrator", c = { x = { { 0, "first" }, { 5, "second" } } },
                     t = { d = 4, g = 1, v = "tauren-female", c = { m = { { 0, "he" } }, f = { { 0, "she" } } } } },
             [7] = { d = 3, v = "human-male", c = { x = { { 0, "seven" } } } },
@@ -705,6 +717,86 @@ mod narrator_addon_tests {
         quest_panel(&mut s, "QUEST_DETAIL", 99);
         assert_eq!(played(&s).len(), 3);
         assert_eq!(s.take_errors(), Vec::<String>::new());
+    }
+
+    /// A page is found by its English letters, the player's name dropped, and cuts in: it replaces
+    /// the page before it, a quest it interrupts plays again after it, and closing the reader
+    /// drops its pages. A page the table lacks stays silent.
+    #[test]
+    fn book_pages_cut_in_and_the_closed_reader_hands_back_to_the_quest() {
+        let mut s = addon();
+        quest_panel(&mut s, "QUEST_DETAIL", 2);
+        let b = "Interface\\AddOns\\CatQuest_Books\\Sounds\\b\\";
+        s.run("page = 'Below you will find, Fusionfox, the secret of the stars.'")
+            .unwrap();
+        s.fire_event("ITEM_TEXT_READY", Vec::new());
+        assert_eq!(played(&s)[1], format!("{b}0000beef.ogg"));
+        assert_eq!(s.eval::<Vec<i64>>("return stopped").unwrap(), vec![1]);
+        assert_eq!(
+            s.eval::<i64>("return KeldurnNarrator.QueueLength()")
+                .unwrap(),
+            1,
+            "the quest waits to play again"
+        );
+        assert_eq!(
+            s.eval::<String>("return KeldurnNarratorHead.title:GetText()")
+                .unwrap(),
+            "Star Tome"
+        );
+        s.tick(0.2);
+        assert_eq!(subtitle(&s), "book");
+
+        // The next page replaces it (the list's first key is not in the pack: the fallback plays).
+        s.run("page = 'Page two of the same book, please.'; pageNo = 2")
+            .unwrap();
+        s.fire_event("ITEM_TEXT_READY", Vec::new());
+        assert_eq!(played(&s)[2], format!("{b}0000cafe_f.ogg"));
+        assert_eq!(
+            s.eval::<i64>("return KeldurnNarrator.QueueLength()")
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            s.eval::<String>("return KeldurnNarratorHead.title:GetText()")
+                .unwrap(),
+            "Star Tome, page 2"
+        );
+
+        // Closing the reader stops the page; the quest plays again.
+        s.fire_event("ITEM_TEXT_CLOSED", Vec::new());
+        assert_eq!(played(&s)[3], format!("{Q}2.ogg"));
+        assert_eq!(
+            s.eval::<i64>("return KeldurnNarrator.QueueLength()")
+                .unwrap(),
+            0
+        );
+
+        s.run("page = 'Nothing the pack knows of, at all.'")
+            .unwrap();
+        s.fire_event("ITEM_TEXT_READY", Vec::new());
+        assert_eq!(played(&s).len(), 4);
+        s.run("SlashCmdList.KELDURNNARRATOR('books')").unwrap();
+        s.run("page = 'Below you will find, Fusionfox, the secret of the stars.'")
+            .unwrap();
+        s.fire_event("ITEM_TEXT_READY", Vec::new());
+        assert_eq!(played(&s).len(), 4, "books off");
+        assert_eq!(s.take_errors(), Vec::<String>::new());
+    }
+
+    /// CatQuest's text hash (Python `h = (h*31 + byte) % 2**32`) and its whole-word name drop.
+    #[test]
+    fn the_hash_and_the_name_drop_match_catquests() {
+        let s = addon();
+        assert_eq!(
+            s.eval::<String>("return KeldurnNarrator.TextHash('hellotheretravelerwelcome')")
+                .unwrap(),
+            "ade63129"
+        );
+        assert_eq!(
+            s.eval::<String>("return KeldurnNarrator.DropName('Ed needed Ed, said Ed.', 'Ed')")
+                .unwrap(),
+            "  needed  , said  ."
+        );
     }
 
     #[test]

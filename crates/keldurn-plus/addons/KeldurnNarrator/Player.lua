@@ -80,6 +80,31 @@ function KN.Enqueue(item)
     return true
 end
 
+-- A line that cuts in (a book page): it replaces a line of its own kind, and a line of another
+-- kind it interrupts (a quest) goes back to the head of the queue, to play again after it.
+function KN.PlayInterrupting(item)
+    if not KN.HasVoice or not item or Same(current, item) then return false end
+    local resume = current
+    if resume and resume.kind == item.kind then resume = nil end
+    if handle then KeldurnStopVoice(handle, 150) end
+    if resume then table.insert(queue, 1, resume) end
+    table.insert(queue, 1, item)
+    StartNext()
+    return true
+end
+
+-- Drop every line of `kind` (the reader closed: its pages), playing or waiting.
+function KN.DropKind(kind)
+    for i = table.getn(queue), 1, -1 do
+        if queue[i].kind == kind then table.remove(queue, i) end
+    end
+    if current and current.kind == kind then
+        KN.Next()
+    elseif KN.OnLineChanged then
+        KN.OnLineChanged()
+    end
+end
+
 -- Play a line now, cutting the current one short; the queue waits behind it.
 function KN.PlayNow(item)
     if not KN.HasVoice or not item then return false end
@@ -137,10 +162,13 @@ function KN.Restore()
         current, handle, last = p.item, p.handle, p.item
         paused = held and true or false
         -- the pack record (subtitles) was not saved; look it up again
-        if current.quest and KN.QuestItem then
-            local fresh = KN.QuestItem(current.quest, current.kind)
-            if fresh then current.entry = fresh.entry end
+        local fresh
+        if current.book and KN.BookItem then
+            fresh = KN.BookItem(current.book)
+        elseif current.quest and KN.QuestItem then
+            fresh = KN.QuestItem(current.quest, current.kind)
         end
+        if fresh then current.entry = fresh.entry end
         Remember()
         if KN.OnLineChanged then KN.OnLineChanged() end
     end
