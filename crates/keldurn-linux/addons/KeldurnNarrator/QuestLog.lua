@@ -1,6 +1,7 @@
 -- "Listen" in the quest log: reads the selected quest's text again, by KeldurnGetQuestLogID.
--- It sits left of the quest count box (QuestLogCountLeft, stock QuestLogFrame.xml): the bottom
--- row is full (Abandon, Share, Exit).
+-- It is the book portrait in the log's top-left corner (UI-QuestLog-BookIcon, 64x64 at 4,-4 in
+-- stock QuestLogFrame.xml), made clickable: a round glow on hover and a small play arrow while the
+-- selected quest has a voice. The top row is taken (Track, the quest count) and so is the bottom.
 local KN = KeldurnNarrator
 
 if not (QuestLogFrame and KeldurnGetQuestLogID) then return end
@@ -13,15 +14,21 @@ local function SelectedQuest()
     return id, title
 end
 
-local button = CreateFrame("Button", "KeldurnNarratorQuestLogButton", QuestLogFrame, "UIPanelButtonTemplate")
-button:SetWidth(70)
-button:SetHeight(20)
-if QuestLogCountLeft then
-    button:SetPoint("RIGHT", QuestLogCountLeft, "LEFT", -8, 0)
-else
-    button:SetPoint("TOPRIGHT", QuestLogFrame, "TOPRIGHT", -170, -41)
-end
-button:SetText("Listen")
+local button = CreateFrame("Button", "KeldurnNarratorQuestLogButton", QuestLogFrame)
+button:SetWidth(56)
+button:SetHeight(56)
+button:SetPoint("CENTER", QuestLogFrame, "TOPLEFT", 36, -36)
+button:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+
+local arrow = button:CreateTexture(nil, "OVERLAY")
+arrow:SetWidth(26)
+arrow:SetHeight(26)
+arrow:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", 6, -6)
+arrow:SetTexture("Interface\\Buttons\\UI-SpellbookIcon-NextPage-Up")
+button.arrow = arrow
+
+button:SetScript("OnMouseDown", function() if this:IsEnabled() then arrow:SetTexture("Interface\\Buttons\\UI-SpellbookIcon-NextPage-Down") end end)
+button:SetScript("OnMouseUp", function() arrow:SetTexture("Interface\\Buttons\\UI-SpellbookIcon-NextPage-Up") end)
 
 button:SetScript("OnClick", function()
     local id, title = SelectedQuest()
@@ -37,7 +44,11 @@ end)
 button:SetScript("OnEnter", function()
     GameTooltip:SetOwner(this, "ANCHOR_RIGHT")
     GameTooltip:AddLine("KeldurnNarrator")
-    GameTooltip:AddLine("Read the selected quest aloud", 1, 1, 1)
+    if this:IsEnabled() then
+        GameTooltip:AddLine("Click: read the selected quest aloud", 1, 1, 1)
+    else
+        GameTooltip:AddLine("The selected quest has no voice-over", 0.7, 0.7, 0.7)
+    end
     GameTooltip:Show()
 end)
 button:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -52,7 +63,9 @@ button:SetScript("OnUpdate", function()
     local id = SelectedQuest()
     if id and KN.HasVoice and KN.QuestItem(id, "detail") then
         this:Enable()
+        arrow:Show()
     else
         this:Disable()
+        arrow:Hide()
     end
 end)

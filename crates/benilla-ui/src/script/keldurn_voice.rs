@@ -548,8 +548,19 @@ mod narrator_addon_tests {
         s.run("SlashCmdList.KELDURNNARRATOR('vol 40')").unwrap();
         assert_eq!(s.eval::<f64>("return volume").unwrap(), 0.4);
 
+        // The log's book portrait plays the selected quest; its arrow shows while it has a voice.
+        s.tick(0.4);
+        assert!(s
+            .eval::<bool>("return KeldurnNarratorQuestLogButton.arrow:IsShown()")
+            .unwrap());
         s.run("KeldurnNarratorQuestLogButton:Click()").unwrap();
         assert_eq!(played(&s).len(), 3, "the log's selected quest 7 again");
+        s.run("KeldurnGetQuestLogID = function() return 99 end")
+            .unwrap();
+        s.tick(0.4);
+        assert!(!s
+            .eval::<bool>("return KeldurnNarratorQuestLogButton.arrow:IsShown()")
+            .unwrap());
         for cmd in [
             "status",
             "head",
