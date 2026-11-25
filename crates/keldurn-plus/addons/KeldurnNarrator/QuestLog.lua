@@ -2,6 +2,8 @@
 -- It is the book portrait in the log's top-left corner (UI-QuestLog-BookIcon, 64x64 at 4,-4 in
 -- stock QuestLogFrame.xml), made clickable: a round glow on hover and a small play arrow while the
 -- selected quest has a voice. The top row is taken (Track, the quest count) and so is the bottom.
+-- pfUI's "Quest Log" skin strips the portrait and lays the window out anew; there the button
+-- becomes a small pfUI arrow button in the free top-left corner, beside the title row.
 local KN = KeldurnNarrator
 
 if not (QuestLogFrame and KeldurnGetQuestLogID) then return end
@@ -63,9 +65,28 @@ button:SetScript("OnUpdate", function()
     local id = SelectedQuest()
     if id and KN.HasVoice and KN.QuestItem(id, "detail") then
         this:Enable()
-        arrow:Show()
+        if not this.pfui then arrow:Show() end
     else
         this:Disable()
         arrow:Hide()
     end
+end)
+
+-- pfUI: its skin runs on pfUI's ADDON_LOADED, which comes after ours (addons load by name), so
+-- look once at login. A skin the player turned off in /pfui leaves the stock look.
+local function PfuiSkinsQuestLog()
+    return pfUI and pfUI.skin and pfUI.skin["Quest Log"] and pfUI.api and pfUI.api.SkinArrowButton
+        and not (pfUI_config and pfUI_config.disabled and pfUI_config.disabled["skin_Quest Log"] == "1")
+end
+
+local login = CreateFrame("Frame")
+login:RegisterEvent("PLAYER_LOGIN")
+login:SetScript("OnEvent", function()
+    login:UnregisterEvent("PLAYER_LOGIN")
+    if not PfuiSkinsQuestLog() then return end
+    button.pfui = true
+    arrow:Hide()
+    pfUI.api.SkinArrowButton(button, "right", 18)
+    button:ClearAllPoints()
+    button:SetPoint("TOPLEFT", QuestLogFrame, "TOPLEFT", 10, -8)
 end)
