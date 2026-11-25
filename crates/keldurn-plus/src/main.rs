@@ -96,6 +96,11 @@ fn launch() -> Result<()> {
     if keldurn_plus::finder::enabled(&admission.metadata) {
         std::env::set_var("KELDURN_DUNGEONS", "1");
     }
+    // The account's turned-in quests, for the game's KeldurnGetCompletedQuestIds.
+    std::env::set_var(
+        keldurn_plus::quest_history::ENV,
+        keldurn_plus::quest_history::encode(&admission.quest_history),
+    );
     let bridges = BoundBridges::bind()?;
     std::env::set_var("WOW_HOST", bridges.login_addr.to_string());
     std::env::set_var("KELDURN_WORLD_HOST", bridges.world_addr.to_string());

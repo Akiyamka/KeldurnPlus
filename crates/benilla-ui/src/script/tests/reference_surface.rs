@@ -24,6 +24,10 @@ const BEYOND_1_12: &[&str] = &[
     "GetQuestID",
     // Keldurn fork: a quest log row's quest id, for KeldurnNarrator's "read again" button.
     "KeldurnGetQuestLogID",
+    // Keldurn fork: the account server's turned-in quests (the launcher's admission), and a quest's
+    // title, level and objectives by id from the quest cache, for Questie's history.
+    "KeldurnGetCompletedQuestIds",
+    "KeldurnGetQuestInfo",
     // Keldurn fork: KeldurnNarrator's voice channel, a stoppable stream with a playback position,
     // beside 1.12's PlaySoundFile, which answers no handle.
     "KeldurnPlayVoice",
