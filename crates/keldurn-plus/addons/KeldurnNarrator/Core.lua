@@ -10,7 +10,7 @@ KN.VERSION = "0.3.0"
 KN.QUEST_DIR = "Interface\\AddOns\\CatQuest_Voices\\Sounds\\q\\"
 KN.BOOK_DIR = "Interface\\AddOns\\CatQuest_Books\\Sounds\\b\\"
 
--- The client gives the voice channel and GetQuestID only on the Keldurn Linux build.
+-- The client gives the voice channel and GetQuestID only on the Keldurn Plus build.
 KN.HasVoice = KeldurnPlayVoice ~= nil and KeldurnStopVoice ~= nil and KeldurnVoiceState ~= nil
 KN.HasQuestID = GetQuestID ~= nil
 
@@ -76,7 +76,7 @@ end
 local function Status()
     local pack = CatQuestVoicePack
     KN.Print("KeldurnNarrator (" .. KN.VERSION .. ")"
-        .. ", voice channel " .. (KN.HasVoice and "yes" or "NO (needs the Keldurn Linux client)")
+        .. ", voice channel " .. (KN.HasVoice and "yes" or "NO (needs the Keldurn Plus client)")
         .. ", GetQuestID " .. (KN.HasQuestID and "yes" or "NO"))
     KN.Print("quests pack: " .. (pack and pack.quests and (KN.CountKeys(pack.quests) .. " quests") or "not loaded (CatQuest_Voices)")
         .. "; books pack: " .. (pack and pack.books and (KN.CountKeys(pack.books) .. " pages") or "not loaded (CatQuest_Books)"))

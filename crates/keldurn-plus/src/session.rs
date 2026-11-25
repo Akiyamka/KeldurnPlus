@@ -65,8 +65,9 @@ impl SecretToolStore {
         let mut command = Command::new(&self.program);
         command.kill_on_drop(true).arg(verb);
         if verb == "store" {
-            command.args(["--label", "Keldurn Linux session"]);
+            command.args(["--label", "Keldurn Plus session"]);
         }
+        // `application` keeps the pre-rename name, so sessions stored before it are still found.
         command.args(["application", "keldurn-linux", "origin", ACCOUNT_ORIGIN]);
         command
     }

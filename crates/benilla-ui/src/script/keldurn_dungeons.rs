@@ -339,7 +339,7 @@ mod tests {
             .is_empty());
         script
             .run(include_str!(
-                "../../../keldurn-linux/addons/KeldurnFinder/KeldurnFinder.lua"
+                "../../../keldurn-plus/addons/KeldurnFinder/KeldurnFinder.lua"
             ))
             .unwrap();
         script
@@ -648,7 +648,7 @@ mod tests {
             .is_empty());
         script
             .run(include_str!(
-                "../../../keldurn-linux/addons/KeldurnFinder/KeldurnFinder.lua"
+                "../../../keldurn-plus/addons/KeldurnFinder/KeldurnFinder.lua"
             ))
             .unwrap();
         assert!(script

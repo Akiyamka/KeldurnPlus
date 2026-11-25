@@ -4,6 +4,8 @@ use std::path::Path;
 
 use anyhow::{bail, Context, Result};
 
+// The owner text and the `.keldurn-linux-owned` marker keep the pre-rename name: installs
+// already carry them, and a changed value would make `install` refuse their KeldurnFinder.
 const OWNER: &str = "keldurn-linux desktop finder\n";
 const FILES: [(&str, &str); 2] = [
     (

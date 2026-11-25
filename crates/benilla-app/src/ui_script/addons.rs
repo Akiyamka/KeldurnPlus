@@ -1138,10 +1138,10 @@ mod tests {
         write_addon(
             &home,
             "KeldurnFinder",
-            include_str!("../../../keldurn-linux/addons/KeldurnFinder/KeldurnFinder.toc"),
+            include_str!("../../../keldurn-plus/addons/KeldurnFinder/KeldurnFinder.toc"),
             &[(
                 "KeldurnFinder.lua",
-                include_str!("../../../keldurn-linux/addons/KeldurnFinder/KeldurnFinder.lua"),
+                include_str!("../../../keldurn-plus/addons/KeldurnFinder/KeldurnFinder.lua"),
             )],
         );
         let found = discover_in(&home.join("AddOns"));

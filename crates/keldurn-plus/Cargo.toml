@@ -1,5 +1,5 @@
 [package]
-name = "keldurn-linux"
+name = "keldurn-plus"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -37,7 +37,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 
 [[bin]]
-name = "keldurn-linux"
+name = "keldurn-plus"
 path = "src/main.rs"
 required-features = ["game"]
 test = false

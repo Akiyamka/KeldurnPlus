@@ -542,7 +542,7 @@ mod tests {
     }
 }
 
-/// Keldurn deviation: the KeldurnNarrator addon (`crates/keldurn-linux/addons/KeldurnNarrator`)
+/// Keldurn deviation: the KeldurnNarrator addon (`crates/keldurn-plus/addons/KeldurnNarrator`)
 /// run on the voice channel, its calls answered by Lua stand-ins: the quest panels queue the pack's
 /// files by quest id, the window shows the cue being spoken, the queue moves on as a line ends, and
 /// the commands and the quest log's button drive it, with no script error on the way.
@@ -551,11 +551,11 @@ mod narrator_addon_tests {
     use crate::script::{ScriptValue, UiScript};
 
     const FILES: [&str; 5] = [
-        include_str!("../../../keldurn-linux/addons/KeldurnNarrator/Core.lua"),
-        include_str!("../../../keldurn-linux/addons/KeldurnNarrator/Player.lua"),
-        include_str!("../../../keldurn-linux/addons/KeldurnNarrator/Quests.lua"),
-        include_str!("../../../keldurn-linux/addons/KeldurnNarrator/Head.lua"),
-        include_str!("../../../keldurn-linux/addons/KeldurnNarrator/QuestLog.lua"),
+        include_str!("../../../keldurn-plus/addons/KeldurnNarrator/Core.lua"),
+        include_str!("../../../keldurn-plus/addons/KeldurnNarrator/Player.lua"),
+        include_str!("../../../keldurn-plus/addons/KeldurnNarrator/Quests.lua"),
+        include_str!("../../../keldurn-plus/addons/KeldurnNarrator/Head.lua"),
+        include_str!("../../../keldurn-plus/addons/KeldurnNarrator/QuestLog.lua"),
     ];
 
     /// The stock pieces the addon leans on, the channel's stand-ins and a two-quest pack.

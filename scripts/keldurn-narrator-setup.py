@@ -8,7 +8,7 @@
 - Unpacks each pack into <state>/AddOns/<Pack> unchanged, except two .toc lines: `## Interface`
   becomes 11200 and `## Dependencies: CatQuest` becomes KeldurnNarrator (the client does not load
   an addon written for interface 16001 or one that needs the CatQuest core).
-- Copies the addon from crates/keldurn-linux/addons/KeldurnNarrator to <state>/AddOns/KeldurnNarrator,
+- Copies the addon from crates/keldurn-plus/addons/KeldurnNarrator to <state>/AddOns/KeldurnNarrator,
   keeping the player's own Data/AreaRuExtra.lua if there is one.
 
 Run it again after a pack or the addon changes; it replaces what it installed and nothing else.
@@ -151,7 +151,7 @@ def install_pack(name, archive, addons):
 
 
 def install_addon(addons):
-    src = repo / "crates" / "keldurn-linux" / "addons" / ADDON
+    src = repo / "crates" / "keldurn-plus" / "addons" / ADDON
     final = addons / ADDON
     kept = {}
     for rel in KEEP_IN_STATE:

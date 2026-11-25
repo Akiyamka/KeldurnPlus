@@ -4347,7 +4347,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "keldurn-linux"
+name = "keldurn-plus"
 version = "0.3.1"
 dependencies = [
  "anyhow",

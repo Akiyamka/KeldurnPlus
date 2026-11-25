@@ -1,20 +1,20 @@
-# Keldurn Linux launcher
+# Keldurn Plus launcher
 
 The launcher reads an existing official-launcher resource store. It never downloads,
 updates, copies, or converts game assets. Build from the workspace with the prepared
 project environment:
 
 ```sh
-cd /path/to/workspace/keldurn-linux
-bash scripts/keldurn-build-env.sh cargo build --locked --release -p keldurn-linux --jobs 2
+cd /path/to/workspace/KeldurnPlus
+bash scripts/keldurn-build-env.sh cargo build --locked --release -p keldurn-plus --jobs 2
 ```
 
 Launch through the same wrapper, choosing a project-local state folder:
 
 ```sh
-bash scripts/keldurn-build-env.sh target/release/keldurn-linux \
+bash scripts/keldurn-build-env.sh target/release/keldurn-plus \
   --data /path/to/workspace/Keldurn/KeldurnData/Data \
-  --state-dir /path/to/workspace/keldurn-linux/.build/state/player
+  --state-dir /path/to/workspace/KeldurnPlus/.build/state/player
 ```
 
 The launcher sets the game's `BENILLA_HOME` to `--state-dir`; settings and addons
@@ -26,10 +26,10 @@ write location has been explicitly approved.
 Other modes, using the resulting executable through the wrapper:
 
 ```sh
-bash scripts/keldurn-build-env.sh target/release/keldurn-linux --data /path/to/KeldurnData/Data --check-data
-bash scripts/keldurn-build-env.sh target/release/keldurn-linux --data /path/to/KeldurnData/Data --check-data --verify-hashes
-bash scripts/keldurn-build-env.sh target/release/keldurn-linux --data /path/to/KeldurnData/Data --state-dir /path/to/workspace/keldurn-linux/.build/state/offline --offline
-bash scripts/keldurn-build-env.sh target/release/keldurn-linux --logout
+bash scripts/keldurn-build-env.sh target/release/keldurn-plus --data /path/to/KeldurnData/Data --check-data
+bash scripts/keldurn-build-env.sh target/release/keldurn-plus --data /path/to/KeldurnData/Data --check-data --verify-hashes
+bash scripts/keldurn-build-env.sh target/release/keldurn-plus --data /path/to/KeldurnData/Data --state-dir /path/to/workspace/KeldurnPlus/.build/state/offline --offline
+bash scripts/keldurn-build-env.sh target/release/keldurn-plus --logout
 ```
 
 `--check-data` validates the complete active manifest inventory; `--verify-hashes`
@@ -95,7 +95,7 @@ fixtures does not establish those live outcomes.
 Unit tests need no game engine, account, real browser, or real keyring:
 
 ```sh
-bash /path/to/workspace/keldurn-linux/scripts/keldurn-build-env.sh cargo test --locked -p keldurn-linux --lib --no-default-features
+bash /path/to/workspace/KeldurnPlus/scripts/keldurn-build-env.sh cargo test --locked -p keldurn-plus --lib --no-default-features
 ```
 
 Tests use generated local TLS certificates, loopback servers, an in-memory store,

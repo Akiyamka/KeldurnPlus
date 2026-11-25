@@ -3,7 +3,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use benilla_app::BuildId;
 use clap::Parser;
-use keldurn_linux::{
+use keldurn_plus::{
     auth::{AuthClient, DesktopBrowser},
     cli::{clear_inherited_game_environment, Args},
     data::check_data,
@@ -78,9 +78,9 @@ fn launch() -> Result<()> {
         println!("Signed out of Keldurn.");
         return Ok(());
     };
-    keldurn_linux::finder::install(&state)?;
+    keldurn_plus::finder::install(&state)?;
     std::env::set_var("KELDURN_EXTENSIONS", "1");
-    if keldurn_linux::finder::enabled(&admission.metadata) {
+    if keldurn_plus::finder::enabled(&admission.metadata) {
         std::env::set_var("KELDURN_DUNGEONS", "1");
     }
     let bridges = BoundBridges::bind()?;

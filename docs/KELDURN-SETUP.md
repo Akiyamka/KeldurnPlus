@@ -1,7 +1,7 @@
 # Project-local Linux build environment
 
-The project moved to /path/to/workspace/keldurn-linux; its worktrees live in
-/path/to/workspace/keldurn-linux-worktrees. Historical reports are not rewritten.
+The project lives in /path/to/workspace/KeldurnPlus; its worktrees live in
+/path/to/workspace/KeldurnPlus-worktrees. Historical reports are not rewritten.
 Keep the Everwood pin, Cargo.lock and existing Rust 1.98.1 unchanged.
 
 ## Write boundary
