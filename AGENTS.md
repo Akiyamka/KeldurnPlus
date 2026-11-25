@@ -17,8 +17,11 @@ These rules override conflicting upstream workflow/setup instructions below.
 - Each implementation agent works in its own branch/worktree. Root reviews
   agent results and merges reviewed branches locally; agents never merge their
   own work into main or publish code without an explicit request.
-- Keep the official Keldurn install read-only. No unattended login to the player's
-  account; no asset/token/session files in Git.
+- Keep the official Keldurn install, `/path/to/workspace/Keldurn`, read-only: never
+  create, edit or delete anything in it, including its `KeldurnData/settings/AddOns`.
+  Addon changes go to `.build/state/manual-play/AddOns` or `crates/keldurn-linux/addons`.
+  See `/path/to/workspace/AGENTS.md`.
+- No unattended login to the player's account; no asset/token/session files in Git.
 
 # Upstream benilla instructions
 

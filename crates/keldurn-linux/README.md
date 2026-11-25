@@ -13,7 +13,7 @@ Launch through the same wrapper, choosing a project-local state folder:
 
 ```sh
 bash scripts/keldurn-build-env.sh target/release/keldurn-linux \
-  --data /home/player/Downloads/Keldurn/KeldurnData/Data \
+  --data /path/to/workspace/Keldurn/KeldurnData/Data \
   --state-dir /path/to/workspace/keldurn-linux/.build/state/player
 ```
 

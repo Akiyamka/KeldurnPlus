@@ -255,7 +255,7 @@ Python environment; no packages need installing:
 PYTHONDONTWRITEBYTECODE=1 \
   /path/to/workspace/keldurn-analysis/venv/bin/python \
   scripts/keldurn-auth-evidence.py \
-  --exe /home/player/Downloads/Keldurn/KeldurnData/app/10/KeldurnGame.exe
+  --exe /path/to/workspace/Keldurn/KeldurnData/app/10/KeldurnGame.exe
 ```
 
 The full EXE, game resources, large disassemblies, saved sessions and generated

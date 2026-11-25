@@ -1,7 +1,7 @@
 # Keldurn desktop gameplay extensions
 
 This contract describes the installed **native build 10**, not a live account capture.
-The image is `/home/player/Downloads/Keldurn/KeldurnData/app/10/KeldurnGame.exe`,
+The image is `/path/to/workspace/Keldurn/KeldurnData/app/10/KeldurnGame.exe`,
 108835328 bytes, SHA-256
 `526525a1fda42740eec81d0854f3a4eb45e6e95e8663aa016b4110d3205821bd`.
 Addresses below are virtual addresses with image base `0x140000000`.
@@ -326,7 +326,7 @@ SHA-256, and prints to stdout. Use the existing analysis environment without ins
 ```sh
 PYTHONDONTWRITEBYTECODE=1 /path/to/workspace/keldurn-analysis/venv/bin/python \
   scripts/keldurn-gameplay-evidence.py \
-  /home/player/Downloads/Keldurn/KeldurnData/app/10/KeldurnGame.exe \
+  /path/to/workspace/Keldurn/KeldurnData/app/10/KeldurnGame.exe \
   disasm 0x141705060 0x141706e60 0x144d426f0
 ```
 
@@ -338,6 +338,6 @@ For abandon, use `disasm 0x141851d70 0x140809290 0x140695340 0x1417187e0` and
 `bytes 0x145843580 4`: this is table base `0x1458433e8 + 0x66 * 4`; sign-extend the
 little-endian entry and add it to that base to obtain `0x140695e19`.
 Extracted desktop references remain read-only under
-`/home/player/Downloads/Keldurn/research/keldurn-vs-benilla/embedded-ui`; later-port references
-remain under `/home/player/Downloads/Keldurn/castbar/research/web-addons`. Do not run the old
-extraction script in the official install: it writes research files there.
+`/path/to/workspace/Keldurn/research/keldurn-vs-benilla/embedded-ui`. The later-port references
+that used to sit in the install's `castbar/research/web-addons` were removed with that folder.
+Do not run the old extraction script in the official install: it writes research files there.
