@@ -12,6 +12,12 @@ use tokio::sync::Mutex;
 
 pub const ACCOUNT_ORIGIN: &str = "https://play.keldurn.com";
 
+/// The user agent of the official native client (app 13, the vd-native launcher and engine,
+/// 2026-11-27) on every HTTP and relay request. Keldurn admits clients by it: `/api/play` and the
+/// `/ws/` relays answer the older `Keldurn-Native/0.1` with 403 and "This client can no longer
+/// enter Keldurn".
+pub const USER_AGENT: &str = "Keldurn-vd-native/rc15d";
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Token(String);
 

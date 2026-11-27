@@ -10,14 +10,14 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rand::RngCore;
-use reqwest::header::{ACCEPT, COOKIE, SET_COOKIE};
+use reqwest::header::{ACCEPT, CONTENT_TYPE, COOKIE, SET_COOKIE};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use url::Url;
 
-use crate::session::{Session, Token, ACCOUNT_ORIGIN};
+use crate::session::{Session, Token, ACCOUNT_ORIGIN, USER_AGENT};
 
 #[derive(Debug)]
 pub struct InvalidSession;
@@ -204,12 +204,25 @@ impl AuthClient {
             .request(method, self.origin.join(path)?)
             .header(COOKIE, token.cookie_header())
             .header(ACCEPT, "application/json")
-            .header("User-Agent", "Keldurn-Native/0.1")
+            .header("User-Agent", USER_AGENT)
             .header("X-Requested-With", "keldurn")
             .send()
             .await
             .context("Keldurn connection failed; saved sign-in was retained")?;
         let status = response.status().as_u16();
+        // A 403 with a plain-text body is Keldurn turning this client away with a reason (as it
+        // did the older user agent), not an expired session: show the reason, keep the session.
+        let plain_text = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("text/plain"));
+        if status == 403 && plain_text {
+            let text = bounded_body(response, 4 * 1024).await.unwrap_or_default();
+            let text = String::from_utf8_lossy(&text);
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            bail!("Keldurn refused this client (HTTP 403): {text}");
+        }
         let cookies = response
             .headers()
             .get_all(SET_COOKIE)
@@ -262,7 +275,7 @@ impl AuthClient {
         let response = self
             .http
             .post(self.origin.join("/api/native/token")?)
-            .header("User-Agent", "Keldurn-Desktop/0.1")
+            .header("User-Agent", USER_AGENT)
             .header(ACCEPT, "application/json")
             .header("X-Requested-With", "keldurn")
             .form(&[
@@ -404,7 +417,7 @@ async fn read_callback(stream: &mut TcpStream, state: &str, origin: &str) -> Res
 mod tests {
     use super::*;
     use crate::session::tests::{token, MemoryStore};
-    use crate::test_support::{read_request, reply, Request, Tls};
+    use crate::test_support::{read_request, reply, reply_typed, Request, Tls};
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
@@ -517,7 +530,7 @@ mod tests {
     async fn saved_session_is_reused_and_rotated_before_game_admission() {
         let server = fixture(|request| {
             assert_eq!(request.method, "GET");
-            assert_eq!(request.header("User-Agent"), Some("Keldurn-Native/0.1"));
+            assert_eq!(request.header("User-Agent"), Some(USER_AGENT));
             assert_eq!(request.header("X-Requested-With"), Some("keldurn"));
             match request.target.as_str() {
                 "/api/me" => {
@@ -567,7 +580,7 @@ mod tests {
         let server = fixture(move |request| {
             assert_eq!(request.method, "GET");
             assert!(request.body.is_empty());
-            assert_eq!(request.header("User-Agent"), Some("Keldurn-Native/0.1"));
+            assert_eq!(request.header("User-Agent"), Some(USER_AGENT));
             assert_eq!(request.header("X-Requested-With"), Some("keldurn"));
             assert_eq!(request.header("Cookie"), Some(token('A').cookie().as_str()));
             match request.target.as_str() {
@@ -619,7 +632,7 @@ mod tests {
         let observed = authorized.clone();
         let server=fixture(move|request| match request.target.as_str() {
             "/api/native/token"=>{
-                assert_eq!(request.method,"POST");assert_eq!(request.header("User-Agent"),Some("Keldurn-Desktop/0.1"));assert_eq!(request.header("Content-Type"),Some("application/x-www-form-urlencoded"));assert!(request.header("Cookie").is_none());
+                assert_eq!(request.method,"POST");assert_eq!(request.header("User-Agent"),Some(USER_AGENT));assert_eq!(request.header("Content-Type"),Some("application/x-www-form-urlencoded"));assert!(request.header("Cookie").is_none());
                 let form=url::form_urlencoded::parse(&request.body).collect::<BTreeMap<_,_>>();
                 let authorize=observed.lock().unwrap().clone().unwrap();let query=authorize.query_pairs().collect::<BTreeMap<_,_>>();
                 assert_eq!(form.len(),5);assert_eq!(form["grant_type"],"authorization_code");assert_eq!(form["client_id"],"keldurn-desktop");assert_eq!(form["redirect_uri"],query["redirect_uri"]);assert_eq!(form["code"],token('C').expose());assert_eq!(form["code_verifier"].len(),43);
@@ -781,6 +794,59 @@ mod tests {
             assert_eq!(me_calls.load(Ordering::SeqCst), 2);
             assert!(store.token.lock().unwrap().as_ref() == Some(&token('D')));
         }
+    }
+
+    #[tokio::test]
+    async fn plain_text_403_shows_the_reason_and_keeps_the_session() {
+        let tls = Tls::new();
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let origin = Url::parse(&format!(
+            "https://localhost:{}",
+            listener.local_addr().unwrap().port()
+        ))
+        .unwrap();
+        let acceptor = tls.acceptor;
+        let task = tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = acceptor.accept(stream).await.unwrap();
+                let request = read_request(&mut stream).await;
+                match request.target.as_str() {
+                    "/api/me" => reply(&mut stream, 200, &[], b"{}").await,
+                    "/api/play" => {
+                        reply_typed(
+                            &mut stream,
+                            403,
+                            &[],
+                            Some("text/plain; charset=utf-8"),
+                            b"This client can no longer\n\nenter Keldurn.",
+                        )
+                        .await
+                    }
+                    _ => panic!("unexpected fixture request"),
+                }
+            }
+        });
+        let store = Arc::new(MemoryStore {
+            token: Mutex::new(Some(token('A'))),
+            ..Default::default()
+        });
+        let session = Session::load(store.clone()).await;
+        let error = AuthClient::fixture(session.clone(), origin, tls.http)
+            .admission(&NoBrowser)
+            .await
+            .err()
+            .unwrap();
+        task.abort();
+        assert!(!error.is::<InvalidSession>());
+        assert_eq!(
+            error.to_string(),
+            "Keldurn refused this client (HTTP 403): This client can no longer enter Keldurn."
+        );
+        assert!(session.token().await == Some(token('A')));
+        assert_eq!(*store.writes.lock().unwrap(), 0);
     }
 
     #[tokio::test]

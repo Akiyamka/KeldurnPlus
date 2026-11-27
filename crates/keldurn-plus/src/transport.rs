@@ -14,7 +14,7 @@ use tokio::task::JoinSet;
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
 
 use crate::auth::AuthClient;
-use crate::session::{Session, ACCOUNT_ORIGIN};
+use crate::session::{Session, ACCOUNT_ORIGIN, USER_AGENT};
 
 #[derive(Clone)]
 pub struct TransportConfig {
@@ -196,7 +196,7 @@ async fn relay(
         .insert("Origin", config.origin_header.parse()?);
     request
         .headers_mut()
-        .insert("User-Agent", "Keldurn-Native/0.1".parse()?);
+        .insert("User-Agent", USER_AGENT.parse()?);
     request
         .headers_mut()
         .insert("X-Requested-With", "keldurn".parse()?);

@@ -97,10 +97,23 @@ pub async fn reply<S: AsyncWrite + Unpin>(
     cookies: &[String],
     body: &[u8],
 ) {
+    reply_typed(stream, status, cookies, None, body).await;
+}
+
+pub async fn reply_typed<S: AsyncWrite + Unpin>(
+    stream: &mut S,
+    status: u16,
+    cookies: &[String],
+    content_type: Option<&str>,
+    body: &[u8],
+) {
     let mut head = format!(
         "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n",
         body.len()
     );
+    if let Some(content_type) = content_type {
+        head.push_str(&format!("Content-Type: {content_type}\r\n"));
+    }
     for cookie in cookies {
         head.push_str(&format!("Set-Cookie: {cookie}\r\n"));
     }

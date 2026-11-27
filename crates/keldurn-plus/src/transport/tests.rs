@@ -29,7 +29,7 @@ impl tokio_tungstenite::tungstenite::handshake::server::Callback for TestHandsha
         }
         if let Some(observed) = self.observed {
             assert_eq!(request.headers()["Origin"], ACCOUNT_ORIGIN);
-            assert_eq!(request.headers()["User-Agent"], "Keldurn-Native/0.1");
+            assert_eq!(request.headers()["User-Agent"], crate::session::USER_AGENT);
             assert_eq!(request.headers()["X-Requested-With"], "keldurn");
             observed.lock().unwrap().push((
                 request.uri().path().to_owned(),
