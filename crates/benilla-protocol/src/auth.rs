@@ -333,12 +333,34 @@ const INTEGRITY_HASH_5875_MACOS: [u8; 20] = [
     0x1b, 0xb5, 0x13, 0xe5,
 ];
 
+/// `H` for the Turtle WoW client (its modified 1.12.1 `WoW.exe`, still build 5875 on the wire)
+/// under [`MANGOS_VERSION_CHALLENGE`]. Keldurn's realm expects it since its move to Turtle WoW
+/// (2026-11-27): the official vd-native engine answers the `0x5b1170` checksum with this value
+/// (`kIntegrityTurtle`), and realmd refuses the stock [`INTEGRITY_HASH_5875_WINDOWS`] with 0x09.
+const INTEGRITY_HASH_TURTLE: [u8; 20] = [
+    0xdc, 0x4b, 0xf4, 0xe0, 0xbf, 0xbf, 0xc7, 0x88, 0x49, 0x76, 0xa7, 0x72, 0x91, 0xa8, 0x10, 0xad,
+    0xe7, 0x52, 0x9c, 0x17,
+];
+
+/// Does this run answer the version challenge as the Turtle WoW client (`$KELDURN_TURTLE=1`,
+/// set by the Keldurn Plus launcher)?
+fn turtle_client() -> bool {
+    std::env::var("KELDURN_TURTLE").is_ok_and(|v| v == "1")
+}
+
 /// The integrity digest `H` for `crc_salt`, known only for [`MANGOS_VERSION_CHALLENGE`].
 /// Deviation: a stored per-OS constant, not the reference's HMAC over its own executables
 /// (`0x5b1170`), because every mangos-family realmd issues this one salt.
 fn integrity_hash(crc_salt: &[u8; 16]) -> Option<[u8; 20]> {
+    integrity_hash_for(crc_salt, turtle_client())
+}
+
+fn integrity_hash_for(crc_salt: &[u8; 16], turtle: bool) -> Option<[u8; 20]> {
     if *crc_salt != MANGOS_VERSION_CHALLENGE {
         return None;
+    }
+    if turtle {
+        return Some(INTEGRITY_HASH_TURTLE);
     }
     Some(if client_os() == OS_MACOS {
         INTEGRITY_HASH_5875_MACOS
@@ -663,6 +685,24 @@ mod tests {
             got.iter().map(|b| format!("{b:02x}")).collect::<String>(),
             expected
         );
+    }
+
+    /// The Turtle digest replaces the stock one on every OS; `SHA1(A ‖ H)` from Python `hashlib`.
+    #[test]
+    fn the_turtle_client_answers_with_the_turtle_digest() {
+        let h = integrity_hash_for(&MANGOS_VERSION_CHALLENGE, true).unwrap();
+        assert_eq!(h, INTEGRITY_HASH_TURTLE);
+        let mut sha = Sha1::new();
+        sha.update(test_public_key());
+        sha.update(h);
+        let got: [u8; 20] = sha.finalize().into();
+        assert_eq!(
+            got.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            "4f8814c930f48e62d66e558d1a2b1a943e724bbd"
+        );
+        let mut salt = MANGOS_VERSION_CHALLENGE;
+        salt[0] ^= 0xff;
+        assert_eq!(integrity_hash_for(&salt, true), None);
     }
 
     #[test]
