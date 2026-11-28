@@ -17,9 +17,9 @@ pub struct DataReport {
 
 pub fn check_data(path: &Path, verify_hashes: bool) -> Result<DataReport> {
     let chain = Chain::open(path)?;
-    let manifest = chain
-        .manifest_path()
-        .context("data checking requires a Keldurn resource manifest")?;
+    let Some(manifest) = chain.manifest_path() else {
+        return check_archives(&chain, verify_hashes);
+    };
     if verify_hashes {
         let expected = manifest
             .file_stem()
@@ -78,6 +78,39 @@ pub fn check_data(path: &Path, verify_hashes: bool) -> Result<DataReport> {
                 ""
             }
         );
+    }
+    Ok(report)
+}
+
+/// An MPQ patch chain (the official vd-native client's Turtle WoW `Data`, since 2026-11-27): the
+/// archives opened, their listed files counted and a few start-up files read. There is no manifest,
+/// so no SHA-256 to verify against.
+fn check_archives(chain: &Chain, verify_hashes: bool) -> Result<DataReport> {
+    if verify_hashes {
+        bail!("--verify-hashes needs a Keldurn resource manifest; MPQ archives have none");
+    }
+    let entries = chain.list()?;
+    let mut report = DataReport {
+        files: entries.len(),
+        objects: 0,
+        logical_bytes: 0,
+        verified_objects: 0,
+    };
+    for entry in &entries {
+        report.logical_bytes = report
+            .logical_bytes
+            .checked_add(entry.size)
+            .context("resource inventory size overflow")?;
+    }
+    for name in [
+        "DBFilesClient\\Map.dbc",
+        "DBFilesClient\\WorldMapArea.dbc",
+        "Interface\\GlueXML\\GlueXML.toc",
+        "Interface\\FrameXML\\FrameXML.toc",
+    ] {
+        chain
+            .read(name)
+            .with_context(|| format!("reading {name} from the game archives"))?;
     }
     Ok(report)
 }
