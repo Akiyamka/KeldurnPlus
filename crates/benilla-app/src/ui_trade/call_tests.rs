@@ -441,19 +441,21 @@ fn a_refused_placement_writes_nothing_and_drops_the_item_unlocked() {
     );
 }
 
-/// An enchant spell (effect 53, `SPELL_EFFECT_ENCHANT_ITEM`) on the targeting cursor, its word
-/// wanting an item, with the enchant rows it and the partner's item name.
-const ENCHANT_SPELL: u32 = 7418;
+/// An enchant recipe that arms the item's targeting cursor through `DoCraft`.
+const ENCHANT_SPELL: u32 = 7457;
 const CRUSADER: u32 = 1900;
 const MINOR_STAMINA: u32 = 66;
 
 fn enchanting(t: &mut Trade) {
+    use benilla_ui::script::{CraftDifficulty, CraftRecipe, CraftState, CraftTooltip};
+
     let world = t.app.world_mut();
     world.insert_resource(crate::ui_action::Spells {
         catalog: benilla_formats::SpellCatalog::from_displays(
             [(
                 ENCHANT_SPELL,
                 benilla_formats::SpellDisplay {
+                    targets: 0x0010,
                     effects: [benilla_formats::SPELL_EFFECT_ENCHANT_ITEM, 0, 0],
                     effect_misc_value: [MINOR_STAMINA as i32, 0, 0],
                     ..Default::default()
@@ -475,11 +477,37 @@ fn enchanting(t: &mut Trade) {
             [(CRUSADER, 0), (MINOR_STAMINA, 0)].into_iter().collect(),
         ),
     ));
-    world.resource_mut::<crate::spell::SpellTargeting>().enter(
-        ENCHANT_SPELL,
-        crate::spell::CastCommit::Spell,
-        0x0010,
-    );
+    let craft = CraftState {
+        name: "Enchanting".into(),
+        display_line: Some("Enchanting".into()),
+        rank: 1,
+        max_rank: 75,
+        craft_type: 3,
+        recipes: vec![CraftRecipe {
+            spell_id: ENCHANT_SPELL,
+            name: "Minor Stamina".into(),
+            sub_name: String::new(),
+            difficulty: CraftDifficulty::Medium,
+            num_available: 1,
+            icon: None,
+            description: None,
+            needs_item_target: true,
+            reagents: vec![],
+            tools: vec![],
+            tooltip: CraftTooltip::Spell(ENCHANT_SPELL),
+            spell_level: 0,
+            group: 0,
+            skill_line: None,
+            training_point_cost: 0,
+            required_level: 0,
+            tools_pending: vec![],
+        }],
+    };
+    world
+        .non_send_resource_mut::<UiScript>()
+        .set_craft(Some(craft));
+    run(t, "DoCraft(1)");
+    assert_eq!(trade_casts(t), (vec![], true), "the recipe arms the cursor");
 }
 
 /// The partner's window with `item` in its slot 7, the non-traded slot.
@@ -517,18 +545,29 @@ fn partner_slot_7(t: &mut Trade, perm_enchant: u32) {
 
 /// The casts at the partner's slot sent since the last read, and whether the cursor still waits.
 fn trade_casts(t: &mut Trade) -> (Vec<(u32, u8)>, bool) {
-    let casts = sent(t)
+    let commands = sent(t);
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, ClientCommand::CancelCast { .. })),
+        "clearing the local cast must leave the server's trade enchant alone"
+    );
+    let casts = commands
         .into_iter()
         .filter_map(|c| match c {
             ClientCommand::CastSpellTradeItem { spell_id, slot } => Some((spell_id, slot)),
             _ => None,
         })
         .collect();
-    let waiting = t
-        .app
-        .world()
-        .resource::<crate::spell::SpellTargeting>()
-        .active();
+    let world = t.app.world();
+    assert!(
+        world
+            .resource::<crate::spell::PendingCast>()
+            .current()
+            .is_none(),
+        "the trade enchant must leave no local cast in flight"
+    );
+    let waiting = world.resource::<crate::spell::SpellTargeting>().active();
     (casts, waiting)
 }
 

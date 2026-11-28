@@ -280,7 +280,6 @@ fn bind_trade_slot(ladder: &mut crate::spell::CastLadder) {
         commit,
         crate::spell::cast_send::TargetedBind::TradeItem(ENCHANT_TRADE_SLOT),
     );
-    ladder.core().cancel(false, false, 0x17);
 }
 
 /// The partner's non-traded slot as the trade bind names it, 0-based (`0x6e6925`).

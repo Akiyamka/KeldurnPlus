@@ -148,10 +148,10 @@ pub(crate) enum CastStage {
     Arm(Box<ArmPark>),
     /// At `SendCast`'s entry, past the arm's word test or a bind's merge (`0x6e60cb`, `0x6e615d`,
     /// `0x6e6939`). The location bind and the trade-slot bind test the word again past their
-    /// signal (`0x6e6166`, `0x6e693e`), `rereads_word`; the object bind tested it before
-    /// (`0x6e60c1`). `attempt` is `None` for a cursor's commit, which is past `TryCast`.
+    /// signal (`0x6e6166`, `0x6e693e`); the object bind tested it before (`0x6e60c1`).
+    /// `attempt` is `None` for a cursor's commit, which is past `TryCast`.
     Send {
-        rereads_word: bool,
+        cursor_bind: Option<TargetedBind>,
         attempt: Option<Attempt>,
     },
     /// Past the send's own signal (`0x6e589d`), `spell_id` the record's.
@@ -178,8 +178,13 @@ pub(crate) enum CastStage {
     },
     /// An attempt past its attack tail: it signals as it returns (`0x6e51e3`).
     Returned,
-    /// A cursor's commit past the send's own signal (`0x6e589d`): its pop and its GCD.
-    CursorSent { spell_id: u32, now: Instant },
+    /// A cursor's commit past the send's own signal (`0x6e589d`): its pop, GCD and, for a trade
+    /// slot, the local cancel after `SendCast` returns (`0x6e695a`).
+    CursorSent {
+        spell_id: u32,
+        now: Instant,
+        trade_slot: bool,
+    },
     /// A cursor's commit past its pop's signal, with nothing left.
     Done,
     /// A refusal past its line's signals (`0x6e21dd`, `0x6e21fc`): the reporter's tail
@@ -513,12 +518,8 @@ impl CastLadder<'_, '_> {
         bound: TargetedBind,
     ) {
         self.bind_record(spell_id, commit, bound);
-        let rereads_word = matches!(
-            bound,
-            TargetedBind::Dest(_) | TargetedBind::Source(_) | TargetedBind::TradeItem(_)
-        );
         self.proceed(CastStage::Send {
-            rereads_word,
+            cursor_bind: Some(bound),
             attempt: None,
         });
     }
@@ -644,9 +645,17 @@ impl CastLadder<'_, '_> {
             }
             CastStage::Arm(park) => self.arm_leg(*park),
             CastStage::Send {
-                rereads_word,
+                cursor_bind,
                 attempt,
             } => {
+                let rereads_word = matches!(
+                    cursor_bind,
+                    Some(
+                        TargetedBind::Dest(_)
+                            | TargetedBind::Source(_)
+                            | TargetedBind::TradeItem(_)
+                    )
+                );
                 // A cursor a listener raised stands in the word the bind reads again, so its send
                 // does not go out.
                 if rereads_word && self.ground.active() {
@@ -700,11 +709,15 @@ impl CastLadder<'_, '_> {
                     None => CastStage::CursorSent {
                         spell_id: send.spell_id,
                         now,
+                        trade_slot: matches!(cursor_bind, Some(TargetedBind::TradeItem(_))),
                     },
                 })
             }
-            // A cursor's commit: the pop, then the GCD, and no more.
-            CastStage::CursorSent { spell_id, now } => {
+            CastStage::CursorSent {
+                spell_id,
+                now,
+                trade_slot,
+            } => {
                 let repeats = self
                     .spells
                     .as_ref()
@@ -716,7 +729,12 @@ impl CastLadder<'_, '_> {
                 if let Some(d) = self.spells.as_ref().and_then(|s| s.catalog.get(spell_id)) {
                     self.cooldowns.start_gcd(spell_id, d, now, &self.spell_mods);
                 }
-                repeats.then_some(CastStage::Done)
+                // The server holds a trade-slot cast until acceptance. Clear the local cast
+                // after its packet goes out, with no cancel packet or failure (`0x6e695a`).
+                if trade_slot {
+                    self.core().cancel(false, false, 0x17);
+                }
+                (repeats || trade_slot).then_some(CastStage::Done)
             }
             CastStage::UnitSent { attempt, caster } => {
                 let attempt = attempt?;
@@ -1006,7 +1024,7 @@ impl CastLadder<'_, '_> {
             ArmWord::Own | ArmWord::Cleared => (spell_id, commit),
         };
         let send = CastStage::Send {
-            rereads_word: false,
+            cursor_bind: None,
             attempt: Some(attempt),
         };
         let bound = match leg {
