@@ -156,6 +156,7 @@ impl PluginGroup for GamePlugins {
             .add(TextInputPlugin)
             .add(UiScriptPlugin)
             .add(crate::keldurn_dungeons::DungeonPlugin)
+            .add(crate::keldurn_battlegrounds::BattlegroundFinderPlugin)
             // Before CvarPlugin, so the resource exists when `load_config` applies the saved value.
             .add(crate::video::VideoPlugin)
             // MONKEY (shadows): the shared rig (loads first) + the independent lane plugins. Here,

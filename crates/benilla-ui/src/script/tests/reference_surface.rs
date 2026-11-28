@@ -13,6 +13,8 @@ const BEYOND_1_12: &[&str] = &[
     // Keldurn fork: our owned desktop addon reads negotiated snapshots and submits typed intents.
     "KeldurnFinderSnapshot",
     "KeldurnFinderAction",
+    "KeldurnBattlegroundSnapshot",
+    "KeldurnBattlegroundAction",
     // Keldurn fork: negotiated quest capacity20..40, with the exact native alias; stock fields stay20.
     "GetQuestLogCapacity",
     "BenillaQuestLogCapacity",

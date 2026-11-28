@@ -29,6 +29,7 @@ use super::{ActionUse, Model, ScriptValue, SelectionRequest, UiScript};
 pub enum ScriptCall {
     /// Fork-owned desktop dungeon finder intent, applied synchronously by the host.
     KeldurnDungeon(super::keldurn_dungeons::DungeonIntent),
+    KeldurnBattleground(super::keldurn_battlegrounds::BattlegroundIntent),
     /// `TargetUnit`, `AssistUnit`, `AssistByName` and `TargetLastEnemy`.
     Select {
         request: SelectionRequest,

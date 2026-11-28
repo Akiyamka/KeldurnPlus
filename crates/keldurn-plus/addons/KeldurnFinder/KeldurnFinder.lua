@@ -29,8 +29,10 @@ end
 local title = label(frame, 24, -20, 440, 22)
 title:SetText("Keldurn — Dungeon finder")
 button(frame, "X", 466, -18, 30, function() frame:Hide() end)
-local status = label(frame, 24, -58, 472, 46)
-local notice = label(frame, 24, -410, 472, 50)
+local dungeons = CreateFrame("Frame", nil, frame)
+dungeons:SetAllPoints(frame)
+local status = label(dungeons, 24, -58, 472, 46)
+local notice = label(dungeons, 24, -410, 472, 50)
 local localNotice, localNoticeUntil
 local function showLocal(text)
     localNotice=text; localNoticeUntil=GetTime()+4
@@ -45,20 +47,20 @@ local function has(mask, bit) return math.mod(math.floor((mask or 0) / bit), 2) 
 local roles = {}
 for i, name in ipairs({"Tank", "Healer", "Damage"}) do
     local bit = ({1, 2, 4})[i]
-    local b = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
-    b:SetWidth(24); b:SetHeight(24); b:SetPoint("TOPLEFT", frame, "TOPLEFT", 24 + (i-1)*150, -108)
-    label(frame, 52 + (i-1)*150, -108, 110, 24):SetText(name)
+    local b = CreateFrame("CheckButton", nil, dungeons, "UICheckButtonTemplate")
+    b:SetWidth(24); b:SetHeight(24); b:SetPoint("TOPLEFT", dungeons, "TOPLEFT", 24 + (i-1)*150, -108)
+    label(dungeons, 52 + (i-1)*150, -108, 110, 24):SetText(name)
     b:SetScript("OnClick", function()
         if has(roleMask, bit) then roleMask=roleMask-bit else roleMask=roleMask+bit end
     end)
     roles[i] = {button=b, bit=bit}
 end
-label(frame, 24, -142, 430, 22):SetText("Choose up to three dungeons (or Random).")
+label(dungeons, 24, -142, 430, 22):SetText("Choose up to three dungeons (or Random).")
 local rows = {}
 for i=1,8 do
-    local b = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
-    b:SetWidth(24); b:SetHeight(24); b:SetPoint("TOPLEFT", frame, "TOPLEFT", 24, -168-(i-1)*27)
-    local text = label(frame, 53, -168-(i-1)*27, 414, 24)
+    local b = CreateFrame("CheckButton", nil, dungeons, "UICheckButtonTemplate")
+    b:SetWidth(24); b:SetHeight(24); b:SetPoint("TOPLEFT", dungeons, "TOPLEFT", 24, -168-(i-1)*27)
+    local text = label(dungeons, 53, -168-(i-1)*27, 414, 24)
     local row = {button=b, text=text}
     b:SetScript("OnClick", function()
         local id = row.id
@@ -75,11 +77,11 @@ for i=1,8 do
     end)
     rows[i]=row
 end
-button(frame, "Previous", 24, -384, 96, function() offset=math.max(0, offset-8) end)
-button(frame, "Next", 128, -384, 96, function()
+button(dungeons, "Previous", 24, -384, 96, function() offset=math.max(0, offset-8) end)
+button(dungeons, "Next", 128, -384, 96, function()
     if offset+8 < table.getn(snapshot.catalog or {}) then offset=offset+8 end
 end)
-local queue = button(frame, "Join queue", 24, -464, 112, function()
+local queue = button(dungeons, "Join queue", 24, -464, 112, function()
     local ids={}
     for id in pairs(selected) do table.insert(ids,id) end
     table.sort(ids)
@@ -91,13 +93,13 @@ local queue = button(frame, "Join queue", 24, -464, 112, function()
         request("find_more",{dungeon=ids[1],tank=tank,healer=healer,damage=damage})
     else request("join", {roles=roleMask, dungeons=ids}) end
 end)
-local leave = button(frame, "Leave queue", 144, -464, 112, function() request("leave") end)
-local enter = button(frame, "Enter dungeon", 264, -464, 112, function() request("enter") end)
-local back = button(frame, "Return", 384, -464, 112, function() request("return") end)
+local leave = button(dungeons, "Leave queue", 144, -464, 112, function() request("leave") end)
+local enter = button(dungeons, "Enter dungeon", 264, -464, 112, function() request("enter") end)
+local back = button(dungeons, "Return", 384, -464, 112, function() request("return") end)
 frame.queue=queue; frame.leave=leave; frame.enter=enter; frame.back=back
 frame.status=status; frame.notice=notice; frame.rows=rows
 frame.roles=roles
-local destination=button(frame,"Set party dungeon",24,-510,180,function()
+local destination=button(dungeons,"Set party dungeon",24,-510,180,function()
     local id,count=nil,0
     for selectedId in pairs(selected) do id=selectedId; count=count+1 end
     if count ~= 1 then showLocal("Choose one party dungeon."); return end
@@ -122,6 +124,110 @@ local decline = button(proposal, "Decline", 200, -132, 156, function()
 end)
 proposal.accept=accept; proposal.decline=decline; proposal.text=proposalText
 local function enabled(b, yes) if yes then b:Enable() else b:Disable() end end
+local bg = CreateFrame("Frame", nil, frame)
+bg:SetAllPoints(frame)
+bg:Hide()
+local bgRows = {}
+local bgInfo = label(bg, 24, -64, 472, 34)
+local bgNotice = label(bg, 24, -452, 472, 48)
+for i = 1, 3 do
+    local row = CreateFrame("Frame", nil, bg)
+    row:SetWidth(472)
+    row:SetHeight(82)
+    row:SetPoint("TOPLEFT", bg, "TOPLEFT", 24, -114 - (i - 1) * 106)
+    row.title = label(row, 0, 0, 472, 22)
+    row.detail = label(row, 0, -24, 472, 24)
+    row.join = button(row, "Queue solo", 0, -53, 136, function()
+        if row.id then KeldurnBattlegroundAction("join", row.id) end
+    end)
+    row.group = button(row, "Queue as group", 145, -53, 156, function()
+        if row.id then KeldurnBattlegroundAction("group", row.id) end
+    end)
+    row.leave = button(row, "Leave queue", 310, -53, 136, function()
+        if row.id then KeldurnBattlegroundAction("leave", row.id) end
+    end)
+    row:Hide()
+    bgRows[i] = row
+end
+
+local battlegroundsSelected = false
+local bgTab
+local function watchBattlegrounds(watch)
+    if KeldurnBattlegroundAction then
+        KeldurnBattlegroundAction("watch", watch and 1 or 0)
+    end
+end
+
+local function selectBattlegrounds(selectedTab)
+    battlegroundsSelected = selectedTab
+    if selectedTab then
+        dungeons:Hide()
+        bg:Show()
+        title:SetText("Keldurn — Battlegrounds")
+        bgTab:SetText("Dungeons")
+    else
+        bg:Hide()
+        dungeons:Show()
+        title:SetText("Keldurn — Dungeon finder")
+        bgTab:SetText("Battlegrounds")
+        if frame:IsShown() and snapshot.available then request("counts") end
+    end
+    watchBattlegrounds(selectedTab and frame:IsShown())
+end
+
+bgTab = button(frame, "Battlegrounds", 310, -18, 142, function()
+    selectBattlegrounds(not battlegroundsSelected)
+end)
+bgTab:Hide()
+
+local function refreshBattlegrounds()
+    local data = KeldurnBattlegroundSnapshot and KeldurnBattlegroundSnapshot()
+    if not data or not data.available then
+        if battlegroundsSelected then selectBattlegrounds(false) end
+        bgTab:Hide()
+        return
+    end
+    bgTab:Show()
+    if not battlegroundsSelected or not frame:IsShown() then return end
+
+    local hour = ""
+    if data.hour_seconds > 0 and (data.hour_state == 1 or data.hour_state == 2) then
+        local minutes = math.ceil(data.hour_seconds / 60)
+        if data.hour_state == 1 then
+            hour = string.format("Battleground hour starts in %d min", minutes)
+        else
+            hour = string.format("Battleground hour ends in %d min", minutes)
+        end
+    end
+    if table.getn(data.rows) == 0 then hour = "No battleground queues available for this bracket." end
+    bgInfo:SetText(hour)
+    bgNotice:SetText(data.notice or "")
+    for i, row in ipairs(bgRows) do
+        local entry = data.rows[i]
+        row.id = entry and entry.id
+        if entry then
+            row.title:SetText(string.format("%s  ·  Levels %d–%d", entry.name, entry.min_level, entry.max_level))
+            local detail = string.format("Alliance %d  ·  Horde %d  ·  %d active matches", entry.alliance, entry.horde, entry.running)
+            if entry.queue_status == 1 then
+                local waited = entry.waited_seconds
+                detail = detail..string.format("  ·  Waiting %d:%02d", math.floor(waited / 60), math.mod(waited, 60))
+            elseif entry.queue_status == 2 then
+                detail = detail.."  ·  Invitation ready"
+            elseif entry.queue_status == 3 then
+                detail = detail.."  ·  In battle"
+            end
+            row.detail:SetText(detail)
+            if data.leader then row.group:Show() else row.group:Hide() end
+            enabled(row.join, entry.can_join)
+            enabled(row.group, data.leader and entry.can_join)
+            enabled(row.leave, entry.can_leave)
+            row:Show()
+        else
+            row:Hide()
+        end
+    end
+end
+
 local function name(id)
     for _, entry in ipairs(snapshot.catalog or {}) do
         if entry.id == id then return entry.name or tostring(id) end
@@ -185,7 +291,7 @@ local function refresh()
     end
 end
 local function toggle()
-    if frame:IsShown() then frame:Hide() else frame:Show(); refresh() end
+    if frame:IsShown() then frame:Hide() else frame:Show(); refresh(); refreshBattlegrounds() end
 end
 -- Minimap entry point, as native Keldurn's KeldurnLFGMinimapButton (rune icon, tracking
 -- border, green while searching). Dragging moves it around the minimap rim; the angle is
@@ -246,16 +352,18 @@ local ticker=CreateFrame("Frame")
 local countElapsed=0
 frame:SetScript("OnShow",function()
     countElapsed=0
-    if snapshot.available then request("counts") end
+    watchBattlegrounds(battlegroundsSelected)
+    if not battlegroundsSelected and snapshot.available then request("counts") end
 end)
+frame:SetScript("OnHide", function() watchBattlegrounds(false) end)
 ticker:SetScript("OnUpdate",function()
     elapsed=elapsed+arg1
-    if frame:IsShown() and snapshot.available then
+    if frame:IsShown() and not battlegroundsSelected and snapshot.available then
         countElapsed=countElapsed+arg1
         if countElapsed >= 10 then countElapsed=0; request("counts") end
     end
     if elapsed >= .25 then
-        elapsed=0; refresh()
+        elapsed=0; refresh(); refreshBattlegrounds()
         if minimapButton then
             if snapshot.queued or snapshot.proposal then minimapButton.icon:SetVertexColor(.4,1,.4)
             else minimapButton.icon:SetVertexColor(1,1,1) end

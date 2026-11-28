@@ -1,6 +1,6 @@
 ## Interface: 11200
 ## Title: Keldurn Finder
-## Notes: Desktop dungeon queue and server travel controls.
+## Notes: Dungeon and battleground queues and dungeon travel.
 ## DefaultState: enabled
 ## SavedVariablesPerCharacter: KeldurnFinderMinimapAngle
 KeldurnFinder.lua

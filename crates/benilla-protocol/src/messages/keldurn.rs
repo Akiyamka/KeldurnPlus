@@ -2,6 +2,7 @@
 //! Recognizing the magic must precede the stock LFG parser, whose permissive reader would
 //! otherwise interpret `KLDN` as a clamped player count.
 
+pub mod battlegrounds;
 pub mod dungeons;
 pub mod quests;
 

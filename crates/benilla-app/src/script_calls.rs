@@ -95,6 +95,7 @@ disjoint::disjoint_set! {
         meeting_stone: crate::ui_dialog_verbs::MeetingStoneSteps<'static>,
         instance: crate::ui_instance::InstanceSteps<'static>,
         dungeon: crate::keldurn_dungeons::DungeonSteps<'static>,
+        battleground_finder: crate::keldurn_battlegrounds::BattlegroundSteps<'static>,
         pvp: crate::ui_unit::PvpSteps<'static>,
         /// The cast ladder and the targeting it reads.
         cast: crate::spell::ScriptCast<'static, 'static>,
@@ -1434,6 +1435,7 @@ impl CallHost for ScriptCallHost<'_, '_> {
             }
             ScriptCall::Instance(InstanceCall::Reset) => appliers.instance().reset(),
             ScriptCall::KeldurnDungeon(intent) => appliers.dungeon().apply(script, intent),
+            ScriptCall::KeldurnBattleground(intent) => appliers.battleground_finder().apply(intent),
             ScriptCall::Pvp(PvpCall::Toggle) => appliers.pvp().toggle(),
             ScriptCall::WornDisplay(set) => appliers.worn().set(set),
             ScriptCall::ActionBar(ActionBarCall::RefreshUsable) => {
