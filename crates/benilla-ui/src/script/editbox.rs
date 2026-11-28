@@ -505,8 +505,45 @@ pub(crate) fn set_selection_color(
     color: crate::color::Rgba8,
 ) -> mlua::Result<()> {
     let h = frame_handle_of(lua, frame)?;
-    with_eb(lua, h, |eb| eb.highlight_color = color);
+    let Some(quads) = with_eb(lua, h, |eb| {
+        eb.highlight_color = color;
+        eb.selection_regions
+    }) else {
+        return Ok(());
+    };
+    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+    for rh in quads.into_iter().flatten() {
+        model.set_texel(rh, super::texel::TexSet::Fill(color));
+    }
     Ok(())
+}
+
+/// Seed the ctor's selection quads and caret (`0x779c41`..`0x779cac`) as solid textures, born
+/// hidden as `0x76fc40` leaves every region it makes. The quads show the selection colour,
+/// the caret is white. The host still paints selection and caret from the box's state, so
+/// these quads never draw. What they change is `GetTexture`, which answers "Solid Texture" for
+/// them as for any colour fill, not nil. pfUI's `GetNoNameObject` (`api/api.lua`) takes the
+/// first nil-textured region as a match, so on a nil it skinned a selection quad as the money
+/// icon of `MoneyInputFrameTemplate` and lost the silver and copper boxes.
+/// Inferred, not read from the binary: the quads' fill colours, and the solid fill itself, which
+/// is what pfUI working on 1.12.1 requires.
+pub(crate) fn seed_engine_quads(model: &mut Model, h: FrameHandle) {
+    let Some((quads, caret, color)) = model.arena.frame(h).and_then(|f| match &f.kind_state {
+        KindState::EditBox(eb) => Some((eb.selection_regions, eb.caret_region, eb.highlight_color)),
+        _ => None,
+    }) else {
+        return;
+    };
+    let white = crate::color::Rgba8::rgba(0xff, 0xff, 0xff, 0xff);
+    let fills = quads
+        .into_iter()
+        .map(|rh| (rh, color))
+        .chain(std::iter::once((caret, white)));
+    for (rh, fill) in fills {
+        let Some(rh) = rh else { continue };
+        model.region_data.entry(rh).or_default().hidden = true;
+        model.set_texel(rh, super::texel::TexSet::Fill(fill));
+    }
 }
 
 /// Get or create the box's text FontString; an XML-declared one is wired by [`adopt_text_region`].

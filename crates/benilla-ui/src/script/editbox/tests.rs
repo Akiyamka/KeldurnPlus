@@ -1548,15 +1548,31 @@ fn an_editbox_is_born_with_the_ctors_five_regions_ahead_of_its_authored_ones() {
         "typed",
         "region 1 is the ctor's embedded text FontString"
     );
-    // 2..5, the selection quads and the caret, carry no art: benilla paints both host-side.
-    assert!(
-        s.eval::<bool>(
-            "local a,b,c,d,e = Box:GetRegions() \
-             return b:GetTexture() == nil and c:GetTexture() == nil \
-                and d:GetTexture() == nil and e:GetTexture() == nil"
+    // 2..5, the selection quads and the caret: see
+    // `an_editboxs_selection_quads_and_caret_are_hidden_solid_textures`.
+}
+
+/// The ctor's selection quads and caret are solid textures born hidden, so `GetTexture` answers
+/// "Solid Texture" for regions 2 to 5, never nil: an addon that matches a texture by path and
+/// passes a nil one (pfUI's `GetNoNameObject`) skips them and reaches the authored regions.
+#[test]
+fn an_editboxs_selection_quads_and_caret_are_hidden_solid_textures() {
+    let s = script();
+    let got: String = s
+        .eval(
+            "local e = CreateFrame('EditBox', 'SolidBox', UIParent) \
+             local _, a, b, c, d = e:GetRegions() \
+             local out = {} \
+             for _, r in ipairs({a, b, c, d}) do \
+               table.insert(out, r:GetObjectType()..':'..tostring(r:GetTexture())..':'..tostring(r:IsShown())) \
+             end \
+             return table.concat(out, ' ')",
         )
-        .unwrap(),
-        "the selection trio and the caret are blank quads"
+        .unwrap();
+    assert_eq!(
+        got,
+        "Texture:Solid Texture:nil Texture:Solid Texture:nil \
+         Texture:Solid Texture:nil Texture:Solid Texture:nil"
     );
 }
 

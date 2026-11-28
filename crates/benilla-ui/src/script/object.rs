@@ -961,6 +961,9 @@ pub(super) fn create_frame(
     let (id, h) = {
         let mut model = lua.app_data_mut::<Model>().expect("model app_data");
         let h = model.arena.create(frame_kind, name, parent_handle);
+        if frame_kind == FrameKind::EditBox {
+            super::editbox::seed_engine_quads(&mut model, h);
+        }
         if frame_kind == FrameKind::WorldFrame {
             model.world_frame_made = true;
         }
