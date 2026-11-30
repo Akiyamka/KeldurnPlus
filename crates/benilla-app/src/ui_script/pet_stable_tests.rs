@@ -60,6 +60,7 @@ fn pet(name: Option<&str>) -> UnitState {
         guid: 0xF140_0000_0000_0001,
         // `UnitCreatureFamily("pet")`, which `PetStable.lua:129` concatenates.
         family: Some("Boar".into()),
+        family_icon: Some(r"Interface\Icons\Ability_Hunter_Pet_Boar".into()),
         ..UnitState::default()
     }
 }
@@ -68,7 +69,6 @@ fn pet(name: Option<&str>) -> UnitState {
 /// is-there-a-pet test (`PetStable.lua:161`), answers before the name does.
 fn hunter_pet_stats() -> PetStats {
     PetStats {
-        icon: Some(r"Interface\Icons\Ability_Hunter_Pet_Boar".into()),
         hunter_pet: true,
         loyalty: Some("(Loyalty Level 6) Best Friend".into()),
         ..PetStats::default()
@@ -131,22 +131,42 @@ fn call_pet_repaints_the_closed_stable_with_unknownobject_while_the_name_is_in_f
 #[test]
 fn dismissing_the_pet_empties_the_closed_stable_without_raising() {
     let _data = benilla_formats::wow_data_or_skip!();
-    let mut s = load_stable();
-    s.set_unit("pet", Some(pet(None)));
-    s.set_pet_stats(true, hunter_pet_stats());
-    s.fire_event("UNIT_PET", vec![ScriptValue::Str("player".into())]);
-    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+    let refresh = |s: &mut UiScript| {
+        s.fire_event("UNIT_PET", vec![ScriptValue::Str("player".into())]);
+        assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+    };
+    let has_icon = |s: &UiScript| s.eval::<bool>("return GetPetIcon() ~= nil").unwrap();
 
-    s.set_unit("pet", None);
-    s.set_pet_stats(false, PetStats::default());
-    s.fire_event("UNIT_PET", vec![ScriptValue::Str("player".into())]);
-    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
-    assert_eq!(level_text(&s), None, "an emptied line reads back nil");
-    assert_eq!(
-        s.eval::<String>("return PetStableCurrentPet.tooltip")
-            .unwrap(),
-        "Empty Stable Slot"
-    );
+    for pet_token_clears_first in [true, false] {
+        let mut s = load_stable();
+        s.set_unit("pet", Some(pet(None)));
+        s.set_pet_stats(true, hunter_pet_stats());
+        refresh(&mut s);
+        assert!(has_icon(&s));
+
+        if pet_token_clears_first {
+            s.set_unit("pet", None);
+            refresh(&mut s);
+            assert!(!has_icon(&s), "an old pet bar cannot supply the icon");
+            s.set_pet_stats(false, PetStats::default());
+        } else {
+            s.set_pet_stats(false, PetStats::default());
+            refresh(&mut s);
+            assert!(
+                has_icon(&s),
+                "a pet still named by the token keeps its icon"
+            );
+            s.set_unit("pet", None);
+        }
+
+        refresh(&mut s);
+        assert_eq!(level_text(&s), None, "an emptied line reads back nil");
+        assert_eq!(
+            s.eval::<String>("return PetStableCurrentPet.tooltip")
+                .unwrap(),
+            "Empty Stable Slot"
+        );
+    }
 }
 
 /// One stable row, with the template display its entry names.

@@ -118,6 +118,8 @@ pub struct UnitState {
     /// family word in the unit's cached creature record (`[[unit+0xb30]+0x1c]`); `None` without a
     /// record, with family 0, or for a family the table lacks. Players have no record.
     pub family: Option<String>,
+    /// The same creature family's icon, read by `GetPetIcon`.
+    pub family_icon: Option<String>,
     /// `UnitHasRelicSlot` (`0x519e50`): INVSLOT 17 is a relic slot, from `ChrClasses.dbc` field
     /// 16. Players only, true for Paladin, Shaman and Druid.
     pub has_relic_slot: bool,
@@ -815,6 +817,11 @@ impl UnitIdentityRead for LiveOr<'_> {
         self.live
             .family()
             .or_else(|| UnitIdentityRead::family(self.unit))
+    }
+    fn family_icon(&self) -> Option<String> {
+        self.live
+            .family_icon()
+            .or_else(|| UnitIdentityRead::family_icon(self.unit))
     }
 }
 

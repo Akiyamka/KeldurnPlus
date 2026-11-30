@@ -122,10 +122,6 @@ pub struct PetStats {
     pub training_points: (u16, u16),
     /// `GetPetExperience`: `(currXP, nextXP)`.
     pub experience: (u32, u32),
-    /// `GetPetIcon()`: the family row's `CreatureFamily.dbc` icon, `None` on the family word's
-    /// misses. Ungated like the family word; whether the reference gates it (`0x4beb10`) is
-    /// untraced, and no warlock reaches its stock callers (`PetStable.lua:51`, `161-162`).
-    pub icon: Option<String>,
     /// `GetPetFoodTypes()`: the diet names the family's food mask selects, in record order
     /// (`0x4bea10`: bit `1 << (id - 1)` of `CreatureFamily` column 7, names from `ItemPetFood`).
     /// Empty for a zero mask (every warlock minion) or a failed hunter gate, which the app applies.
@@ -706,12 +702,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // A real nil, never "": the stable reads it as a predicate and as a texture
-    // (`PetStable.lua:51`, `161-162`), and an empty path would draw white.
+    // The stable treats an icon as proof that UnitCreatureFamily("pet") can be read
+    // (PetStable.lua:161-164). Resolve the same unit, even while the action bar is changing.
     g.set(
         "GetPetIcon",
         lua.create_function(move |lua, ()| {
-            Ok(match stats_now(lua).1.icon.as_deref() {
+            let icon = super::unit::read_identity(lua, "pet", |_, id| id.family_icon()).flatten();
+            Ok(match icon.as_deref() {
                 Some(path) => Value::String(lua.create_string(path)?),
                 None => Value::Nil,
             })
@@ -1302,7 +1299,13 @@ mod tests {
         s.keep_calls();
         assert!(s.eval::<bool>("return GetPetIcon() == nil").unwrap());
 
-        s.set_pet_stats(true, hunter_stats());
+        let pet = crate::script::UnitState {
+            exists: true,
+            family: Some("Boar".into()),
+            family_icon: Some("Interface\\Icons\\Ability_Hunter_Pet_Boar".into()),
+            ..Default::default()
+        };
+        s.set_unit("pet", Some(pet));
         assert_eq!(
             s.eval::<String>("return GetPetIcon()").unwrap(),
             "Interface\\Icons\\Ability_Hunter_Pet_Boar"
@@ -1314,7 +1317,6 @@ mod tests {
     fn hunter_stats() -> PetStats {
         PetStats {
             hunter_pet: true,
-            icon: Some("Interface\\Icons\\Ability_Hunter_Pet_Boar".into()),
             happiness: Some(3),
             damage_percentage: 125.0,
             loyalty_rate: 20.0,

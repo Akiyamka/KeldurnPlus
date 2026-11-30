@@ -842,6 +842,9 @@ impl benilla_ui::script::UnitIdentityRead for LiveIdentity<'_> {
     fn family(&self) -> Option<String> {
         crate::ui_pet_stats::family_for(Some(self.store), self.names?, self.families).0
     }
+    fn family_icon(&self) -> Option<String> {
+        crate::ui_pet_stats::family_for(Some(self.store), self.names?, self.families).1
+    }
 }
 
 /// What a unit's descriptor alone answers ([`UnitObject`]), read off `store` with no table or

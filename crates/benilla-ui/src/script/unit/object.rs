@@ -114,6 +114,8 @@ pub trait UnitIdentityRead {
     fn class(&self) -> Option<(String, String)>;
     /// [`UnitState::family`].
     fn family(&self) -> Option<String>;
+    /// [`UnitState::family_icon`].
+    fn family_icon(&self) -> Option<String>;
 }
 
 impl UnitIdentityRead for UnitState {
@@ -128,5 +130,8 @@ impl UnitIdentityRead for UnitState {
     }
     fn family(&self) -> Option<String> {
         self.family.clone()
+    }
+    fn family_icon(&self) -> Option<String> {
+        self.family_icon.clone()
     }
 }

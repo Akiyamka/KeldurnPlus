@@ -104,13 +104,13 @@ impl PetLive<'_, '_> {
     /// `HasPetUI`'s first return and the stat block off the pet the guid resolves (`0x4be670`).
     fn stats(&self, bar: &PetBar) -> (bool, PetStats) {
         let pet = self.unit(bar.spells.pet_guid);
-        let family = match self.names.as_deref() {
+        let food_types = match self.names.as_deref() {
             Some(names) => {
-                crate::ui_pet_stats::family_for(pet, names, self.family_tables.as_deref())
+                crate::ui_pet_stats::family_for(pet, names, self.family_tables.as_deref()).2
             }
-            None => (None, None, Vec::new()),
+            None => Vec::new(),
         };
-        crate::ui_pet_stats::stats_for(pet, self.player(), self.stat_tables.as_deref(), family)
+        crate::ui_pet_stats::stats_for(pet, self.player(), self.stat_tables.as_deref(), food_types)
     }
 
     /// The menu's predicates: the pet summoned by us alone, no charmed-by leg (`0x4be500`).

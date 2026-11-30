@@ -107,9 +107,8 @@ pub(crate) fn stats_for(
     pet: Option<&ObjectStore>,
     self_store: Option<&ObjectStore>,
     tables: Option<&PetStatTables>,
-    family: (Option<String>, Option<String>, Vec<String>),
+    food_types: Vec<String>,
 ) -> (bool, PetStats) {
-    let (_, icon, food_types) = family;
     let Some(fields) = pet.map(|s| &s.0) else {
         return (false, PetStats::default());
     };
@@ -122,16 +121,7 @@ pub(crate) fn stats_for(
         && self_store.map(|s| ((s.0.unit_bytes_0().unwrap_or(0) >> 8) & 0xff) as u8)
             == Some(CLASS_HUNTER);
     if !hunter {
-        // The icon passes the gate and the diet does not (module doc): a mind-controlled boar
-        // under a non-hunter (family 5, food mask 63) gets no diet.
-        return (
-            has_ui,
-            PetStats {
-                // Whether the reference gates the icon is untraced.
-                icon,
-                ..PetStats::default()
-            },
-        );
+        return (has_ui, PetStats::default());
     }
     let (happiness, damage_percentage, loyalty_rate) =
         happiness_of(tables, fields.unit_power(POWER_HAPPINESS).unwrap_or(0));
@@ -149,7 +139,6 @@ pub(crate) fn stats_for(
             }),
             training_points: fields.unit_training_points(),
             experience: fields.unit_pet_experience(),
-            icon,
             food_types,
         },
     )
@@ -249,7 +238,7 @@ mod tests {
     #[test]
     fn a_hunters_boar_reads_every_field() {
         let Some(t) = tables() else { return };
-        let (has_ui, s) = stats_for(Some(&boar()), Some(&hunter()), Some(&t), no_family());
+        let (has_ui, s) = stats_for(Some(&boar()), Some(&hunter()), Some(&t), Vec::new());
         assert!(has_ui && s.hunter_pet);
         assert_eq!(s.happiness, Some(3));
         assert_eq!(s.damage_percentage, 125.0);
@@ -272,7 +261,7 @@ mod tests {
                 (BYTES_1, 0),
                 (POWER5, raw),
             ]));
-            let (_, s) = stats_for(Some(&store), Some(&hunter()), Some(&t), no_family());
+            let (_, s) = stats_for(Some(&store), Some(&hunter()), Some(&t), Vec::new());
             (s.happiness, s.damage_percentage)
         };
         assert_eq!(at(0), (Some(1), 75.0), "an unhappy pet deals 75%");
@@ -284,7 +273,7 @@ mod tests {
     #[test]
     fn a_warlocks_minion_has_a_ui_and_no_stats() {
         let Some(t) = tables() else { return };
-        let (has_ui, s) = stats_for(Some(&boar()), Some(&warlock()), Some(&t), no_family());
+        let (has_ui, s) = stats_for(Some(&boar()), Some(&warlock()), Some(&t), Vec::new());
         assert!(
             has_ui,
             "the pet number is what HasPetUI's first return reads"
@@ -301,7 +290,7 @@ mod tests {
     fn no_pet_number_means_no_pet_ui() {
         let Some(t) = tables() else { return };
         let possessed = ObjectStore(ObjectFields::from_pairs(&[(POWER5, 1_000_000)]));
-        let (has_ui, s) = stats_for(Some(&possessed), Some(&hunter()), Some(&t), no_family());
+        let (has_ui, s) = stats_for(Some(&possessed), Some(&hunter()), Some(&t), Vec::new());
         assert!(!has_ui);
         assert!(!s.hunter_pet);
     }
@@ -315,14 +304,14 @@ mod tests {
             (BYTES_1, 0),
             (POWER5, 1_000_000),
         ]));
-        let (_, s) = stats_for(Some(&fresh), Some(&hunter()), Some(&t), no_family());
+        let (_, s) = stats_for(Some(&fresh), Some(&hunter()), Some(&t), Vec::new());
         assert_eq!(s.loyalty, None);
         assert_eq!(s.happiness, Some(3), "…but happiness still answers");
     }
 
     #[test]
     fn absent_dbc_data_degrades_to_the_failure_numbers() {
-        let (has_ui, s) = stats_for(Some(&boar()), Some(&hunter()), None, no_family());
+        let (has_ui, s) = stats_for(Some(&boar()), Some(&hunter()), None, Vec::new());
         assert!(has_ui && s.hunter_pet);
         assert_eq!(s.happiness, None);
         assert_eq!((s.damage_percentage, s.loyalty_rate), (100.0, 0.0));
@@ -363,7 +352,7 @@ mod tests {
 
     #[test]
     fn no_pet_is_no_ui() {
-        let (has_ui, s) = stats_for(None, Some(&hunter()), None, no_family());
+        let (has_ui, s) = stats_for(None, Some(&hunter()), None, Vec::new());
         assert!(!has_ui);
         assert_eq!(s, PetStats::default());
     }
@@ -430,12 +419,7 @@ mod tests {
         let boar_diet: Vec<String> = ["Meat", "Fish", "Cheese", "Bread", "Fungus", "Fruit"]
             .map(String::from)
             .to_vec();
-        let (_, s) = stats_for(
-            Some(&boar()),
-            Some(&warlock()),
-            Some(&t),
-            (Some("Boar".into()), None, boar_diet.clone()),
-        );
+        let (_, s) = stats_for(Some(&boar()), Some(&warlock()), Some(&t), boar_diet.clone());
         assert!(!s.hunter_pet);
         assert!(
             s.food_types.is_empty(),
@@ -445,23 +429,13 @@ mod tests {
         assert_eq!(s.happiness, None);
 
         // Under a hunter it gets both.
-        let (_, s) = stats_for(
-            Some(&boar()),
-            Some(&hunter()),
-            Some(&t),
-            (Some("Boar".into()), None, boar_diet.clone()),
-        );
+        let (_, s) = stats_for(Some(&boar()), Some(&hunter()), Some(&t), boar_diet.clone());
         assert_eq!(s.food_types, boar_diet);
     }
 
     #[test]
-    fn no_pet_drops_the_family_too() {
-        let (_, s) = stats_for(
-            None,
-            Some(&hunter()),
-            None,
-            (Some("Imp".into()), None, vec![]),
-        );
+    fn no_pet_has_no_diet() {
+        let (_, s) = stats_for(None, Some(&hunter()), None, vec!["Meat".into()]);
         assert!(s.food_types.is_empty());
     }
 }
