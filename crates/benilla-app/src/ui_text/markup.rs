@@ -1,6 +1,6 @@
 /// The `|H<link>|h<text>|h` hyperlink a run sits in: the payload (`item:2000:0:0:0`) and the
-/// rebuilt markup, `OnHyperlinkClick`'s `arg2`. Every run of the link's text shares one, so spans
-/// group by pointer identity.
+/// rebuilt markup, `OnHyperlinkClick`'s `arg2`. Item links carry the color wrapper expected by
+/// `SetItemRef`'s shift-click insert and `SendChatMessage`. Runs share one by pointer identity.
 #[derive(Debug, PartialEq)]
 pub(crate) struct LinkInfo {
     pub(crate) link: String,
@@ -30,14 +30,14 @@ pub(super) fn parse_markup(input: &str, base_color: [f32; 4]) -> Vec<Vec<ColorRu
     let mut lines: Vec<Vec<ColorRun>> = Vec::new();
     let mut runs: Vec<ColorRun> = Vec::new();
     let mut color = base_color;
+    let mut item_color = "ffffffff";
     let mut cur = String::new();
-    // The open hyperlink: payload, visible text, and the runs flushed under it, which get the
-    // `Arc` built at the closing `|h`.
+    // The open hyperlink: payload, markup, and the runs that get its `Arc` at the closing `|h`.
     let mut link: Option<(String, String, Vec<usize>)> = None;
     // The codes seen since the last text, which the next run (or the line's end) carries.
     let mut marks = 0u32;
 
-    for (_, token) in benilla_ui::markup::tokens(input) {
+    for (at, token) in benilla_ui::markup::tokens(input) {
         match token.kind {
             T::Color(rgba) => {
                 flush(&mut runs, &mut cur, color, &mut link, &mut marks);
@@ -45,11 +45,13 @@ pub(super) fn parse_markup(input: &str, base_color: [f32; 4]) -> Vec<Vec<ColorRu
                 // At the string's alpha: the escape's `AA` is discarded (`0x5c2ab2`) and the
                 // emitter patches in the FontString's own (`0x5cceb0`), so a fading link fades.
                 color = rgba.to_f32_at(base_color[3]);
+                item_color = &input[at + 2..at + token.byte_len];
             }
             T::ColorReset => {
                 flush(&mut runs, &mut cur, color, &mut link, &mut marks);
                 marks += 1;
                 color = base_color;
+                item_color = "ffffffff";
             }
             T::LineBreak => {
                 end_line(&mut runs, &mut cur, color, &mut link, &mut marks);
@@ -59,15 +61,24 @@ pub(super) fn parse_markup(input: &str, base_color: [f32; 4]) -> Vec<Vec<ColorRu
             T::LinkOpen { payload } => {
                 flush(&mut runs, &mut cur, color, &mut link, &mut marks);
                 marks += 1;
-                link = Some((payload.to_string(), String::new(), Vec::new()));
+                let markup = if payload.starts_with("item:") {
+                    format!("|c{item_color}|H{payload}|h")
+                } else {
+                    format!("|H{payload}|h")
+                };
+                link = Some((payload.to_string(), markup, Vec::new()));
             }
             T::LinkClose => {
                 flush(&mut runs, &mut cur, color, &mut link, &mut marks);
                 marks += 1;
                 // A close with no open is a stray token: nothing to back-patch, nothing drawn.
-                if let Some((payload, visible, idxs)) = link.take() {
+                if let Some((payload, mut markup, idxs)) = link.take() {
+                    markup.push_str("|h");
+                    if payload.starts_with("item:") {
+                        markup.push_str("|r");
+                    }
                     let info = std::sync::Arc::new(LinkInfo {
-                        markup: format!("|H{payload}|h{visible}|h"),
+                        markup,
                         link: payload,
                     });
                     for idx in idxs {
@@ -107,8 +118,8 @@ pub(super) fn fontstring_lines(input: &str, base_color: [f32; 4]) -> Vec<Vec<Col
 
 /// Accumulate one drawn char into the current run, and into the open link's visible text.
 fn push_visible(c: char, cur: &mut String, link: &mut Option<(String, String, Vec<usize>)>) {
-    if let Some((_, visible, _)) = link {
-        visible.push(c);
+    if let Some((_, markup, _)) = link {
+        markup.push(c);
     }
     cur.push(c);
 }
@@ -257,10 +268,36 @@ mod markup_tests {
         assert_eq!(lines[0][0].color, [0x1e as f32 / 255.0, 1.0, 0.0, 1.0]);
         let info = lines[0][0].link.as_ref().expect("linked run");
         assert_eq!(info.link, "item:2000:0:0:0");
-        assert_eq!(info.markup, "|Hitem:2000:0:0:0|h[Another Helm]|h");
+        assert_eq!(
+            info.markup,
+            "|cff1eff00|Hitem:2000:0:0:0|h[Another Helm]|h|r"
+        );
         assert_eq!(lines[0][1].text, " ok");
         assert!(lines[0][1].link.is_none());
         assert_eq!(lines[0][1].color, WHITE);
+    }
+
+    #[test]
+    fn clicked_item_links_pass_the_chat_send_escape_scan() {
+        for (line, expected) in [
+            (
+                "Loot: |cff1eff00|Hitem:2000:0:0:0|h[Another Helm]|h|r",
+                "|cff1eff00|Hitem:2000:0:0:0|h[Another Helm]|h|r",
+            ),
+            (
+                "|cff1eff00Loot:|r |Hitem:117|h[Tough Jerky]|h",
+                "|cffffffff|Hitem:117|h[Tough Jerky]|h|r",
+            ),
+        ] {
+            let mut markup = parse_markup(line, WHITE)[0]
+                .iter()
+                .find_map(|run| run.link.as_ref())
+                .expect("linked run")
+                .markup
+                .clone();
+            benilla_ui::script::validate_escapes(&mut markup).expect("sendable link");
+            assert_eq!(markup, expected);
+        }
     }
 
     #[test]
