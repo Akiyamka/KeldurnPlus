@@ -22,7 +22,7 @@ use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
 
 use crate::creature_anim::spell_visual::FxSlot;
-use crate::creature_anim::{scan_events, AnimSoundEvent, FxClass, FxStage, SpellKitFx};
+use crate::creature_anim::{scan_events_where, AnimSoundEvent, FxClass, FxStage, SpellKitFx};
 use benilla_assets::m2_url;
 use benilla_assets::materials::WowModelMaterial;
 use benilla_world::model_render::{ModelKind, ModelPart};
@@ -1013,9 +1013,14 @@ pub(super) fn attach_spell_fx(
     }
 }
 
-/// Fire the event keyframes each instance's clip crossed since last frame ([`scan_events`]), at the
-/// host unit, so a sound authored in the effect's own M2 plays. An instance is born at t = 0, so
-/// first sight fires `[0, cur]`: the level-up pillar's `$SND(888)` sits at 0.033 s.
+/// Fire the `$SND` keys each instance's clip crossed since last frame ([`scan_events_where`]), at
+/// the host unit, so a sound authored in the effect's own M2 plays. An instance is born at t = 0,
+/// so first sight fires `[0, cur]`: the level-up pillar's `$SND(888)` sits at 0.033 s.
+///
+/// An effect model's events go to the effect callback (`0x61f6f0`), not the unit's (`0x5ffbd0`):
+/// it acts on `$SND` and on `$HIT` (the target's wound flinch, `0x60ea70`, not wired here) alone.
+/// Every other tag stays inert, so `Wrath_Impact_Chest.m2`'s `$DTH` at 0.5 s never thuds or
+/// shakes as the struck unit's own death.
 pub(super) fn fire_fx_anim_events(
     units: Query<(Entity, &FxAttached)>,
     players: Query<&AnimationPlayer>,
@@ -1062,7 +1067,7 @@ pub(super) fn fire_fx_anim_events(
                     .ok()
                     .and_then(|p| Some((p, globals.get(p.joints_root).ok()?))),
             };
-            scan_events(clip, unit, prev, cur, &frame, &mut out);
+            scan_events_where(clip, |t| t == b"$SND", unit, prev, cur, &frame, &mut out);
         }
     }
     if last.len() > seen.len() {

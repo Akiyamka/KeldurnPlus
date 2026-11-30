@@ -218,13 +218,27 @@ pub(crate) fn scan_events(
     frame: &EventFrame<'_>,
     out: &mut MessageWriter<AnimSoundEvent>,
 ) {
+    scan_events_where(clip, |_| true, entity, prev, cur, frame, out);
+}
+
+/// [`scan_events`] for the keys whose tag `keep` accepts: a model whose event callback handles
+/// only some tags fires only those.
+pub(crate) fn scan_events_where(
+    clip: &AnimClip,
+    keep: impl Fn(&[u8; 4]) -> bool,
+    entity: Entity,
+    prev: f32,
+    cur: f32,
+    frame: &EventFrame<'_>,
+    out: &mut MessageWriter<AnimSoundEvent>,
+) {
     if clip.events.is_empty() || cur == prev {
         return;
     }
     let traced = benilla_assets::trace::enabled_for("aev");
     let mut fire = |lo: f32, hi: f32| {
         for e in clip.events.iter() {
-            if e.time > lo && e.time <= hi {
+            if e.time > lo && e.time <= hi && keep(&e.ident) {
                 let pos = frame.point(e);
                 if traced {
                     benilla_assets::trace::line(
