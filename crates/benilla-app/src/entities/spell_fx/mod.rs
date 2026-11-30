@@ -22,7 +22,9 @@ use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
 
 use crate::creature_anim::spell_visual::FxSlot;
-use crate::creature_anim::{scan_events, AnimSoundEvent, FxClass, FxStage, SpellKitFx};
+use crate::creature_anim::{
+    for_crossed_keys, scan_events_where, AnimSoundEvent, FxClass, FxStage, SpellKitFx, WoundAnim,
+};
 use benilla_assets::m2_url;
 use benilla_assets::materials::WowModelMaterial;
 use benilla_world::model_render::{ModelKind, ModelPart};
@@ -1013,9 +1015,14 @@ pub(super) fn attach_spell_fx(
     }
 }
 
-/// Fire the event keyframes each instance's clip crossed since last frame ([`scan_events`]), at the
-/// host unit, so a sound authored in the effect's own M2 plays. An instance is born at t = 0, so
-/// first sight fires `[0, cur]`: the level-up pillar's `$SND(888)` sits at 0.033 s.
+/// Fire the event keys each instance's clip crossed since last frame, as the effect callback
+/// (`0x61f6f0`) does: `$SND` plays at the key's point ([`scan_events_where`]) and `$HIT` flinches
+/// the host unit (`0x60ea70`). An instance is born at t = 0, so first sight fires `[0, cur]`: the
+/// level-up pillar's `$SND(888)` sits at 0.033 s.
+///
+/// An effect model's events go to that callback, not the unit's (`0x5ffbd0`), so every other tag
+/// stays inert: `Wrath_Impact_Chest.m2`'s `$DTH` at 0.5 s never thuds or shakes as the struck
+/// unit's own death. A world plant (kit field 12) stands free of its owner and flinches no one.
 pub(super) fn fire_fx_anim_events(
     units: Query<(Entity, &FxAttached)>,
     players: Query<&AnimationPlayer>,
@@ -1026,6 +1033,7 @@ pub(super) fn fire_fx_anim_events(
     mut last: Local<EntityHashMap<f32>>,
     mut seen: Local<Vec<Entity>>,
     mut out: MessageWriter<AnimSoundEvent>,
+    mut wounds: MessageWriter<WoundAnim>,
 ) {
     let Some(fx) = fx else { return };
     seen.clear();
@@ -1062,7 +1070,14 @@ pub(super) fn fire_fx_anim_events(
                     .ok()
                     .and_then(|p| Some((p, globals.get(p.joints_root).ok()?))),
             };
-            scan_events(clip, unit, prev, cur, &frame, &mut out);
+            scan_events_where(clip, |t| t == b"$SND", unit, prev, cur, &frame, &mut out);
+            if inst.tag != benilla_formats::WORLD_EFFECT_TAG {
+                for_crossed_keys(clip, prev, cur, |e| {
+                    if &e.ident == b"$HIT" {
+                        wounds.write(WoundAnim { entity: unit });
+                    }
+                });
+            }
         }
     }
     if last.len() > seen.len() {
@@ -2076,5 +2091,104 @@ mod tests {
             "the instance must survive to use the rebuilt entry — a persistent one is never reaped \
              for being pending"
         );
+    }
+
+    /// An effect model whose clip keys `$HIT` and `$DTH` at 0.3 s and `$SND` at 0.1 s, a host unit
+    /// carrying it at `tag`, and the messages one [`fire_fx_anim_events`] pass writes at t = 0.5.
+    fn fx_events_at(tag: u16) -> (Vec<[u8; 4]>, usize) {
+        use bevy::ecs::system::RunSystemOnce;
+        let key = |time, ident| benilla_assets::ClipEvent {
+            time,
+            ident,
+            data: 0,
+            bone: 0,
+            offset: Vec3::ZERO,
+            point: Vec3::ZERO,
+        };
+        let clip = benilla_assets::AnimClip {
+            anim_id: 0,
+            seq_index: 0,
+            node: AnimationNodeIndex::new(0),
+            blend_node: None,
+            looping: false,
+            duration: 2.0,
+            move_speed: 0.0,
+            blend_time: 0.0,
+            bounds_center: Vec3::ZERO,
+            bounds_radius: 0.0,
+            bounds_min: Vec3::ZERO,
+            bounds_max: Vec3::ZERO,
+            events: vec![key(0.1, *b"$SND"), key(0.3, *b"$HIT"), key(0.3, *b"$DTH")].into(),
+            arm_nodes: None,
+            upper_node: None,
+            frequency: 0,
+            replay: (0, 0),
+            poses_bones: false,
+        };
+        let path = "Spells\\HellFire_Impact_Base.mdx";
+        let mut world = World::new();
+        world.init_resource::<Messages<AnimSoundEvent>>();
+        world.init_resource::<Messages<WoundAnim>>();
+        world.insert_resource(SpellFx {
+            models: HashMap::from([(
+                path.to_string(),
+                super::super::DisplayModel {
+                    animations: Some(benilla_assets::ModelAnimations {
+                        graph: Handle::default(),
+                        clips: vec![clip],
+                        hand_close: [None, None],
+                        playable_animation_lookup: Vec::new(),
+                        animation_lookup: Vec::new(),
+                        global_bones: Vec::new(),
+                        first_seq: None,
+                        pose: Default::default(),
+                    }),
+                    ..super::super::empty_shell()
+                },
+            )]),
+        });
+        let mut player = AnimationPlayer::default();
+        player.play(AnimationNodeIndex::new(0)).seek_to(0.5);
+        let root = world.spawn((player, GlobalTransform::IDENTITY)).id();
+        let mut inst = instance(root, false);
+        inst.tag = tag;
+        inst.path = path.into();
+        world.spawn((
+            GlobalTransform::IDENTITY,
+            FxAttached {
+                instances: vec![inst],
+            },
+        ));
+        world
+            .run_system_once(fire_fx_anim_events)
+            .expect("run_system_once");
+        let sounds = world
+            .resource_mut::<Messages<AnimSoundEvent>>()
+            .drain()
+            .map(|m| m.ident)
+            .collect();
+        let wounds = world.resource_mut::<Messages<WoundAnim>>().drain().count();
+        (sounds, wounds)
+    }
+
+    /// The effect callback (`0x61f6f0`) plays `$SND` and flinches the host on `$HIT`; the
+    /// effect's `$DTH` reaches no unit handler.
+    #[test]
+    fn an_attached_effect_sounds_and_flinches_its_host_and_nothing_else() {
+        let (sounds, wounds) = fx_events_at(0x22);
+        assert_eq!(
+            sounds,
+            vec![*b"$SND"],
+            "only $SND goes to the sound handlers"
+        );
+        assert_eq!(wounds, 1, "$HIT flinches the host once");
+    }
+
+    /// A world plant stands free of its owner: it still sounds, but flinches no one.
+    #[test]
+    fn a_world_plant_sounds_but_flinches_no_one() {
+        let (sounds, wounds) = fx_events_at(benilla_formats::WORLD_EFFECT_TAG);
+        assert_eq!(sounds, vec![*b"$SND"]);
+        assert_eq!(wounds, 0);
     }
 }

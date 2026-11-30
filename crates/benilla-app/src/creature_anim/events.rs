@@ -218,43 +218,70 @@ pub(crate) fn scan_events(
     frame: &EventFrame<'_>,
     out: &mut MessageWriter<AnimSoundEvent>,
 ) {
+    scan_events_where(clip, |_| true, entity, prev, cur, frame, out);
+}
+
+/// [`scan_events`] for the keys whose tag `keep` accepts: a model whose event callback handles
+/// only some tags fires only those.
+pub(crate) fn scan_events_where(
+    clip: &AnimClip,
+    keep: impl Fn(&[u8; 4]) -> bool,
+    entity: Entity,
+    prev: f32,
+    cur: f32,
+    frame: &EventFrame<'_>,
+    out: &mut MessageWriter<AnimSoundEvent>,
+) {
+    let traced = benilla_assets::trace::enabled_for("aev");
+    for_crossed_keys(clip, prev, cur, |e| {
+        if !keep(&e.ident) {
+            return;
+        }
+        let pos = frame.point(e);
+        if traced {
+            benilla_assets::trace::line(
+                "aev",
+                &format!(
+                    "{} unit={entity} anim={} key={:.3}s data={} clip={:.3}s{} \
+                     bone={} at=[{:.2},{:.2},{:.2}] off={:.2}",
+                    String::from_utf8_lossy(&e.ident),
+                    clip.anim_id,
+                    e.time,
+                    e.data,
+                    clip.duration,
+                    if clip.looping { " loop" } else { "" },
+                    e.bone,
+                    pos.x,
+                    pos.y,
+                    pos.z,
+                    // Distance from the model's origin; 0 is the model-root fallback.
+                    pos.distance(frame.world.translation()),
+                ),
+            );
+        }
+        out.write(AnimSoundEvent {
+            entity,
+            ident: e.ident,
+            data: e.data,
+            anim_id: clip.anim_id,
+            pos: Some(pos),
+        });
+    });
+}
+
+/// Visit the keys `clip` crossed on `(prev, cur]`, in [`scan_events`]' window order.
+pub(crate) fn for_crossed_keys(
+    clip: &AnimClip,
+    prev: f32,
+    cur: f32,
+    mut visit: impl FnMut(&benilla_assets::ClipEvent),
+) {
     if clip.events.is_empty() || cur == prev {
         return;
     }
-    let traced = benilla_assets::trace::enabled_for("aev");
     let mut fire = |lo: f32, hi: f32| {
-        for e in clip.events.iter() {
-            if e.time > lo && e.time <= hi {
-                let pos = frame.point(e);
-                if traced {
-                    benilla_assets::trace::line(
-                        "aev",
-                        &format!(
-                            "{} unit={entity} anim={} key={:.3}s data={} clip={:.3}s{} \
-                             bone={} at=[{:.2},{:.2},{:.2}] off={:.2}",
-                            String::from_utf8_lossy(&e.ident),
-                            clip.anim_id,
-                            e.time,
-                            e.data,
-                            clip.duration,
-                            if clip.looping { " loop" } else { "" },
-                            e.bone,
-                            pos.x,
-                            pos.y,
-                            pos.z,
-                            // Distance from the model's origin; 0 is the model-root fallback.
-                            pos.distance(frame.world.translation()),
-                        ),
-                    );
-                }
-                out.write(AnimSoundEvent {
-                    entity,
-                    ident: e.ident,
-                    data: e.data,
-                    anim_id: clip.anim_id,
-                    pos: Some(pos),
-                });
-            }
+        for e in clip.events.iter().filter(|e| e.time > lo && e.time <= hi) {
+            visit(e);
         }
     };
     if cur >= prev {

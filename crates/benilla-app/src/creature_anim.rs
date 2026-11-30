@@ -932,8 +932,8 @@ pub(crate) use driver::{oneshot_is_live, toggle_model_refuses};
 mod events;
 use events::fire_anim_events;
 pub(crate) use events::{
-    advance_track, footfall_culls, footfall_side, is_footstep_sound, scan_events, AnimSoundEvent,
-    EventFrame, TrackMemory,
+    advance_track, footfall_culls, footfall_side, for_crossed_keys, is_footstep_sound, scan_events,
+    scan_events_where, AnimSoundEvent, EventFrame, TrackMemory,
 };
 
 /// The `$BTH` breath puffs in a snow zone.

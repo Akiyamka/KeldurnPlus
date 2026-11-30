@@ -558,7 +558,9 @@ pub fn parse_m2_animations(b: &[u8]) -> Vec<ModelAnimation> {
         ]
     };
     // The event table (MD20 `0x114`/`0x118`, stride 44; the `M2TrackBase` at `+24` puts the
-    // absolute-ms timestamps at `+36`), read once and cut per sequence like the bone keys.
+    // absolute-ms timestamps at `+36`, the per-sequence key ranges at `+28`), read once and cut
+    // per sequence: the walker (`0x719370`) visits only the keys of the playing slot's range, then
+    // tests each against the sequence's own window.
     let (ev_count, ev_ofs) = (le_u32(b, 0x114) as usize, le_u32(b, 0x118) as usize);
     /// One `M2Event` record as the file holds it.
     struct EventRecord {
@@ -566,6 +568,8 @@ pub fn parse_m2_animations(b: &[u8]) -> Vec<ModelAnimation> {
         data: u32,
         bone: u16,
         position: [f32; 3],
+        /// Per sequence slot, the half-open key-index range `[lo, hi)` (`(0, 1)` holds one key).
+        ranges: Vec<(u32, u32)>,
         times: Vec<u32>,
     }
     // Raw header counts: reservations cap at the bytes present, as a failed allocation aborts.
@@ -583,6 +587,13 @@ pub fn parse_m2_animations(b: &[u8]) -> Vec<ModelAnimation> {
         let data = le_u32(b, erec + 4);
         let bone = le_u32(b, erec + 8) as u16;
         let position = vec3(b, erec + 12);
+        let (nr, orr) = (le_u32(b, erec + 28) as usize, le_u32(b, erec + 32) as usize);
+        let ranges = (0..capped(nr, 8, b.len().saturating_sub(orr)))
+            .map_while(|i| {
+                let o = orr + i * 8;
+                (o + 8 <= b.len()).then(|| (le_u32(b, o), le_u32(b, o + 4)))
+            })
+            .collect();
         let (nts, ots) = (le_u32(b, erec + 36) as usize, le_u32(b, erec + 40) as usize);
         let mut times = Vec::with_capacity(capped(nts, 4, b.len().saturating_sub(ots)));
         for t in 0..nts {
@@ -597,6 +608,7 @@ pub fn parse_m2_animations(b: &[u8]) -> Vec<ModelAnimation> {
             data,
             bone,
             position,
+            ranges,
             times,
         });
     }
@@ -660,7 +672,18 @@ pub fn parse_m2_animations(b: &[u8]) -> Vec<ModelAnimation> {
         }
         let mut events = Vec::new();
         for r in &model_events {
-            for &ts in &r.times {
+            // The slot's own keys. A key timed inside this sequence but ranged to another never
+            // fires here: Turtle's `HumanFemale.m2` ranges the Chicken voice `$CSD(6914)` to
+            // EmoteChicken but times it inside SitGroundDown. A record with no range for the slot
+            // is scanned whole.
+            let keys = match r.ranges.get(seq_index) {
+                Some(&(lo, hi)) => {
+                    let hi = (hi as usize).min(r.times.len());
+                    r.times.get((lo as usize).min(hi)..hi).unwrap_or(&[])
+                }
+                None => &r.times[..],
+            };
+            for &ts in keys {
                 if ts >= start && ts <= end {
                     events.push(AnimEvent {
                         time: (ts - start) as f32 / 1000.0,
@@ -808,6 +831,58 @@ mod tests {
         let ch = read_global_channel(&track, 0, 4, &|_: u16| Some(1000u32), le_u32)
             .expect("more than one key on a live global sequence is a channel");
         assert_eq!(ch.keys.len(), 7);
+    }
+
+    /// An event key fires only in the sequence its range names, even when its timestamp falls in
+    /// another's window, as Turtle's `HumanFemale.m2` Chicken voice does in SitGroundDown.
+    #[test]
+    fn an_event_key_fires_only_in_the_sequence_that_ranges_it() {
+        let put = |b: &mut Vec<u8>, o: usize, v: u32| b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+        let mut b = vec![0u8; 0x154];
+        b[0..4].copy_from_slice(b"MD20");
+        // Two sequences: 78 over [1000, 1500], 96 over [2000, 3000].
+        let seq_ofs = b.len();
+        b.resize(seq_ofs + 2 * 0x44, 0);
+        for (i, (id, start, end)) in [(78u16, 1000u32, 1500u32), (96, 2000, 3000)]
+            .into_iter()
+            .enumerate()
+        {
+            let r = seq_ofs + i * 0x44;
+            b[r..r + 2].copy_from_slice(&id.to_le_bytes());
+            put(&mut b, r + 4, start);
+            put(&mut b, r + 8, end);
+        }
+        put(&mut b, 0x1c, 2);
+        put(&mut b, 0x20, seq_ofs as u32);
+        // One `$CSD`: key 0 ranged to sequence 0 but timed inside sequence 1, and key 1 ranged
+        // and timed inside sequence 1.
+        let ev_ofs = b.len();
+        b.resize(ev_ofs + 44, 0);
+        let ranges_ofs = b.len();
+        for (lo, hi) in [(0u32, 1u32), (1, 2), (2, 2)] {
+            b.extend_from_slice(&lo.to_le_bytes());
+            b.extend_from_slice(&hi.to_le_bytes());
+        }
+        let times_ofs = b.len();
+        for t in [2500u32, 2700] {
+            b.extend_from_slice(&t.to_le_bytes());
+        }
+        b[ev_ofs..ev_ofs + 4].copy_from_slice(b"$CSD");
+        put(&mut b, ev_ofs + 28, 3);
+        put(&mut b, ev_ofs + 32, ranges_ofs as u32);
+        put(&mut b, ev_ofs + 36, 2);
+        put(&mut b, ev_ofs + 40, times_ofs as u32);
+        put(&mut b, 0x114, 1);
+        put(&mut b, 0x118, ev_ofs as u32);
+
+        let seqs = parse_m2_animations(&b);
+        assert_eq!(seqs.len(), 2);
+        assert!(
+            seqs[0].events.is_empty(),
+            "key 0 is timed outside its own sequence"
+        );
+        let times: Vec<f32> = seqs[1].events.iter().map(|e| e.time).collect();
+        assert_eq!(times, vec![0.7], "only key 1, not key 0 timed at 0.5 s");
     }
 
     /// Cut anywhere before the end of the event table's header entry, a model reads as a whole
