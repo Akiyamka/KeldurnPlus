@@ -634,6 +634,57 @@ fn port() -> SessionEvent {
     }
 }
 
+#[test]
+fn worldport_arrival_reads_the_new_player_while_the_old_model_fades() {
+    const PLAYER_BYTES_2: u16 = 194;
+    let player = |rest_state: u32| {
+        created(
+            ME,
+            EntityKind::Player,
+            &[
+                (FIELD_UNIT_HEALTH, 100),
+                (FIELD_UNIT_MAXHEALTH, 100),
+                (PLAYER_BYTES_2, rest_state << 24),
+            ],
+        )
+    };
+    let mut c = client(
+        r#"Seen = {}
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("PLAYER_ENTERING_WORLD")
+        f:SetScript("OnEvent", function()
+            table.insert(Seen, tostring(GetNumLaguages()) .. ":" .. tostring((GetRestState())))
+        end)"#,
+    );
+    c.frame(vec![vec![player(2)]]);
+    assert_eq!(c.seen(), ["0:2"]);
+    let old = c.app.world().resource::<crate::net::GuidIndex>().0[&ME];
+    c.app
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(16),
+        ));
+    c.app
+        .world_mut()
+        .entity_mut(old)
+        .insert(benilla_world::model_fade::FadeMaterials {
+            cutout: Handle::default(),
+            blend: Handle::default(),
+            bake_blend: None,
+            zfill: None,
+        });
+
+    c.frame(vec![vec![port()], vec![SessionEvent::ObjectDestroyed(ME)]]);
+    assert!(c.seen().is_empty());
+    c.frame(vec![vec![player(1)]]);
+
+    let world = c.app.world();
+    assert!(world
+        .get::<benilla_world::model_fade::DespawnFade>(old)
+        .is_some());
+    assert_ne!(world.resource::<crate::net::GuidIndex>().0[&ME], old);
+    assert_eq!(c.seen(), ["0:1"]);
+}
+
 /// A system line on the wire.
 fn system_line(text: &str) -> SessionEvent {
     SessionEvent::Chat(ChatMessage {

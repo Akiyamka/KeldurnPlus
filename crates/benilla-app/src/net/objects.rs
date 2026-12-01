@@ -1523,10 +1523,9 @@ fn unit_move(
 /// `CMSG_SET_SELECTION 0` as the net stage ends, unless a party or raid member or pet keeps it as
 /// a guid (`0x5fbbcd`), which the selection's tracker settles.
 ///
-/// The model stays on the same entity, so removing its [`Guid`] is what ends the object for every
-/// consumer; the [`NetEntity`] and [`ObjectStore`] stay so the model draws out (a decaying corpse
-/// stays lying down). The caller has already removed the guid from the [`GuidIndex`], so a block
-/// that brings the object back spawns a fresh entity beside the fading model.
+/// The model keeps its [`NetEntity`] and [`ObjectStore`] so it can fade in place. The caller has
+/// already removed the guid from the [`GuidIndex`]. Clear [`Guid`] and [`SelfPlayer`] so a fresh
+/// create beside the fading model is the only one the active-player queries can see.
 ///
 /// What the object's effect list holds goes at once, its models closed and its sounds faded
 /// (`ReleaseEffects`, `0x614120`): a unit's release runs it (`CGUnit_C::Release`, `0x5fbc84`), and
@@ -1551,7 +1550,7 @@ fn tear_down(mut ent: EntityWorldMut, at: crate::lanes::Stamp, freed: bool) {
             }
         });
     }
-    ent.remove::<Guid>();
+    ent.remove::<(Guid, SelfPlayer)>();
     ent.insert(DespawnFade::default());
 }
 
