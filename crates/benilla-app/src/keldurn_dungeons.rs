@@ -292,6 +292,7 @@ impl DungeonState {
             available: self.enabled && self.available && self.connected,
             roles_allowed: class_roles(self.class),
             queued,
+            solo_damage_queue: status.is_some_and(|(s, _)| s.state == 1 && s.roles == 4),
             queue_locked: status.is_some_and(|(s, at)| remaining(*at, s.lockout, now) > 0),
             queue_roles: status.map_or(0, |(s, _)| s.roles),
             queued_dungeons: status.map_or_else(Vec::new, |(s, _)| s.dungeons.clone()),
@@ -504,6 +505,10 @@ impl DungeonSteps<'_> {
             DungeonIntent::Join { roles, dungeons } => DungeonRequest::Join {
                 roles: *roles,
                 dungeons: dungeons.clone(),
+            },
+            DungeonIntent::CallToArms { role, dungeon } => DungeonRequest::Join {
+                roles: *role,
+                dungeons: vec![*dungeon],
             },
             DungeonIntent::Leave => DungeonRequest::Leave,
             DungeonIntent::Counts => DungeonRequest::Counts,
@@ -1170,6 +1175,49 @@ mod tests {
         s.enabled = false;
         s.apply(DungeonMessage::Catalog(state().catalog), now);
         assert!(!s.available);
+    }
+
+    #[test]
+    fn call_to_arms_replaces_a_solo_damage_queue_with_a_single_join_request() {
+        use bevy::ecs::system::SystemState;
+        let mut world = World::new();
+        let now = Instant::now();
+        let mut state = state();
+        state.apply(
+            DungeonMessage::Status(DungeonStatus {
+                state: 1,
+                roles: 4,
+                dungeons: vec![1],
+                ..Default::default()
+            }),
+            now,
+        );
+        world.insert_resource(state);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        world.insert_resource(NetCommands(tx));
+        let script = UiScript::new().unwrap();
+        let mut params = SystemState::<DungeonSteps>::new(&mut world);
+        params.get_mut(&mut world).apply(
+            &script,
+            DungeonIntent::Join {
+                roles: 1,
+                dungeons: vec![1],
+            },
+        );
+        assert!(rx.try_recv().is_err());
+        let invite = DungeonIntent::CallToArms {
+            role: 1,
+            dungeon: 1,
+        };
+        params.get_mut(&mut world).apply(&script, invite.clone());
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ClientCommand::KeldurnExtension { channel: 1, kind: 2, payload }
+                if payload == [1, 1, 1, 0]
+        ));
+        assert_eq!(script.dungeon_snapshot().queue_roles, 4);
+        params.get_mut(&mut world).apply(&script, invite);
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

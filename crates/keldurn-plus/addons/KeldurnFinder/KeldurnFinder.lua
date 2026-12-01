@@ -296,6 +296,24 @@ end
 local function toggle()
     if frame:IsShown() then frame:Hide() else frame:Show(); refresh(); refreshBattlegrounds() end
 end
+
+-- Realm Call to Arms links carry one role and a finder selection (0 for Random).
+local previousSetItemRef = SetItemRef
+function SetItemRef(link, text, mouseButton)
+    if type(link) ~= "string" or string.sub(link, 1, 11) ~= "keldurnlfg:" then
+        return previousSetItemRef(link, text, mouseButton)
+    end
+    if mouseButton ~= "LeftButton" then return end
+    local _, _, role, selection = string.find(link, "^keldurnlfg:join:([124]):(%d+)$")
+    local dungeon = tonumber(selection)
+    if not dungeon or dungeon > 65535 then return end
+
+    if battlegroundsSelected then selectBattlegrounds(false) end
+    frame:Show()
+    request("call_to_arms", {role=tonumber(role), dungeon=dungeon})
+    refresh()
+end
+
 -- Minimap entry point, as native Keldurn's KeldurnLFGMinimapButton (rune icon, tracking
 -- border, green while searching). Dragging moves it around the minimap rim; the angle is
 -- saved per character.

@@ -10,6 +10,10 @@ pub enum DungeonIntent {
         roles: u8,
         dungeons: Vec<u16>,
     },
+    CallToArms {
+        role: u8,
+        dungeon: u16,
+    },
     Leave,
     Counts,
     FindMore {
@@ -58,6 +62,7 @@ pub struct DungeonSnapshot {
     pub available: bool,
     pub roles_allowed: u8,
     pub queued: bool,
+    pub solo_damage_queue: bool,
     pub queue_locked: bool,
     pub queue_roles: u8,
     pub queued_dungeons: Vec<u16>,
@@ -86,33 +91,14 @@ impl DungeonSnapshot {
         }
         match intent {
             DungeonIntent::Join { roles, dungeons } => {
-                if self.queue_locked {
-                    return Err("The finder cooldown has not expired.");
-                }
-                if self.in_group {
-                    return Err("Use group search while in a party.");
-                }
-                if self.queued || self.proposal.is_some() {
-                    return Err("A queue or proposal is already active.");
-                }
-                if *roles == 0 || *roles & !self.roles_allowed != 0 || *roles & !7 != 0 {
+                self.validate_join(*roles, dungeons, false)?;
+            }
+            DungeonIntent::CallToArms { role, dungeon } => {
+                if !matches!(role, 1 | 2 | 4) {
                     return Err("Choose an available role.");
                 }
-                if !(1..=3).contains(&dungeons.len())
-                    || (dungeons.contains(&0) && dungeons.len() != 1)
-                    || dungeons
-                        .iter()
-                        .enumerate()
-                        .any(|(i, id)| dungeons[..i].contains(id))
-                {
-                    return Err("Choose up to three dungeons, or Random alone.");
-                }
-                if dungeons
-                    .iter()
-                    .any(|id| !self.catalog.iter().any(|d| d.id == *id && d.eligible))
-                {
-                    return Err("A selected dungeon is unavailable.");
-                }
+                let can_replace_queue = self.solo_damage_queue && matches!(role, 1 | 2);
+                self.validate_join(*role, std::slice::from_ref(dungeon), can_replace_queue)?;
             }
             DungeonIntent::FindMore {
                 dungeon,
@@ -160,6 +146,42 @@ impl DungeonSnapshot {
                 return Err("No return point is available.")
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    fn validate_join(
+        &self,
+        roles: u8,
+        dungeons: &[u16],
+        can_replace_queue: bool,
+    ) -> Result<(), &'static str> {
+        if self.queue_locked {
+            return Err("The finder cooldown has not expired.");
+        }
+        if self.in_group {
+            return Err("Use group search while in a party.");
+        }
+        if self.proposal.is_some() || (self.queued && !can_replace_queue) {
+            return Err("A queue or proposal is already active.");
+        }
+        if roles == 0 || roles & !self.roles_allowed != 0 || roles & !7 != 0 {
+            return Err("Choose an available role.");
+        }
+        if !(1..=3).contains(&dungeons.len())
+            || (dungeons.contains(&0) && dungeons.len() != 1)
+            || dungeons
+                .iter()
+                .enumerate()
+                .any(|(i, id)| dungeons[..i].contains(id))
+        {
+            return Err("Choose up to three dungeons, or Random alone.");
+        }
+        if dungeons
+            .iter()
+            .any(|id| !self.catalog.iter().any(|d| d.id == *id && d.eligible))
+        {
+            return Err("A selected dungeon is unavailable.");
         }
         Ok(())
     }
@@ -272,6 +294,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                         .sequence_values()
                         .collect::<mlua::Result<Vec<u16>>>()?,
                 },
+                "call_to_arms" => DungeonIntent::CallToArms {
+                    role: args.get("role")?,
+                    dungeon: args.get("dungeon")?,
+                },
                 "leave" => DungeonIntent::Leave,
                 "counts" => DungeonIntent::Counts,
                 "find_more" => DungeonIntent::FindMore {
@@ -328,7 +354,17 @@ mod tests {
     fn addon() -> UiScript {
         let mut script = UiScript::new().unwrap();
         script.keep_calls();
-        script.run("UISpecialFrames={}; SlashCmdList={}").unwrap();
+        script
+            .run(
+                r#"
+                UISpecialFrames = {}
+                SlashCmdList = {}
+                function SetItemRef(link, text, button)
+                    forwardedLink = link .. ":" .. text .. ":" .. button
+                end
+                "#,
+            )
+            .unwrap();
         let fixture = crate::framexml::parse(r#"<Ui>
             <Font name="GameFontHighlight" font="Fonts\FRIZQT__.TTF" virtual="true"><FontHeight><AbsValue val="12"/></FontHeight></Font>
             <Button name="UIPanelButtonTemplate" virtual="true"><NormalFont inherits="GameFontHighlight"/></Button>
@@ -417,6 +453,88 @@ mod tests {
             })]
         );
         assert!(!script.dungeon_snapshot().proposal.unwrap().answered);
+    }
+
+    #[test]
+    fn call_to_arms_chat_links_join_with_the_advertised_role_and_dungeon() {
+        let mut script = addon();
+        script.set_screen_size(800.0, 600.0);
+        script.set_dungeon_snapshot(available());
+        script
+            .run(
+                r#"
+                local chat = CreateFrame("ScrollingMessageFrame", "CTAChat")
+                chat:SetPoint("BOTTOMLEFT", 0, 0)
+                chat:SetWidth(430)
+                chat:SetHeight(120)
+                chat:SetScript("OnHyperlinkClick", function()
+                    SetItemRef(arg1, arg2, arg3)
+                end)
+                "#,
+            )
+            .unwrap();
+        script.resolve();
+        let chat = script.model_ref().arena.lookup("CTAChat").unwrap();
+        script.set_link_spans(vec![(
+            chat,
+            crate::layout::Rect::new(20.0, 10.0, 34.0, 60.0),
+            "keldurnlfg:join:1:0".to_owned(),
+            "|cff66ccff|Hkeldurnlfg:join:1:0|h[Join now]|h|r".to_owned(),
+        )]);
+        for button in ["RightButton", "LeftButton"] {
+            script.mouse_button(30.0, 25.0, button, true);
+            script.mouse_button(30.0, 25.0, button, false);
+            let calls = script.take_script_calls();
+            if button == "LeftButton" {
+                assert!(
+                    calls.contains(&ScriptCall::KeldurnDungeon(DungeonIntent::CallToArms {
+                        role: 1,
+                        dungeon: 0,
+                    })),
+                    "{calls:?}"
+                );
+            } else {
+                assert!(calls.is_empty(), "{calls:?}");
+            }
+        }
+        script
+            .run(
+                r#"
+                SetItemRef("keldurnlfg:join:2:3", "[Join now]", "LeftButton")
+                SetItemRef("keldurnlfg:join:3:0", "[Join now]", "LeftButton")
+                SetItemRef("keldurnlfg:join:1:65536", "[Join now]", "LeftButton")
+                "#,
+            )
+            .unwrap();
+        assert_eq!(
+            script.take_script_calls(),
+            vec![ScriptCall::KeldurnDungeon(DungeonIntent::CallToArms {
+                role: 2,
+                dungeon: 3,
+            })],
+        );
+        assert!(script.eval::<bool>("return forwardedLink == nil").unwrap());
+        script
+            .run(r#"SetItemRef("item:7073", "[Broken Fang]", "LeftButton")"#)
+            .unwrap();
+        assert_eq!(
+            script.eval::<String>("return forwardedLink").unwrap(),
+            "item:7073:[Broken Fang]:LeftButton"
+        );
+        let mut state = available();
+        state.busy = true;
+        script.set_dungeon_snapshot(state);
+        script
+            .run(r#"SetItemRef("keldurnlfg:join:1:0", "[Join now]", "LeftButton")"#)
+            .unwrap();
+        assert!(script.take_script_calls().is_empty());
+        assert_eq!(
+            script
+                .eval::<String>("return KeldurnFinderFrame.notice:GetText()")
+                .unwrap(),
+            "Waiting for the server; try again shortly."
+        );
+        assert!(script.errors().is_empty(), "{:?}", script.errors());
     }
 
     #[test]
