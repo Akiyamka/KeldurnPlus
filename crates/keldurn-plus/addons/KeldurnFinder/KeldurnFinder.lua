@@ -1,6 +1,7 @@
 -- Original desktop UI. Every gameplay action is a request to the server.
 local selected, roleMask, offset = {}, 4, 0
 local snapshot, elapsed = {}, 0
+local availableDungeons = {}
 local frame = CreateFrame("Frame", "KeldurnFinderFrame", UIParent)
 frame:SetWidth(520); frame:SetHeight(550)
 frame:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
@@ -79,7 +80,7 @@ for i=1,8 do
 end
 button(dungeons, "Previous", 24, -384, 96, function() offset=math.max(0, offset-8) end)
 button(dungeons, "Next", 128, -384, 96, function()
-    if offset+8 < table.getn(snapshot.catalog or {}) then offset=offset+8 end
+    if offset+8 < table.getn(availableDungeons) then offset=offset+8 end
 end)
 local queue = button(dungeons, "Join queue", 24, -464, 112, function()
     local ids={}
@@ -237,10 +238,14 @@ end
 local function refresh()
     if KeldurnFinderSnapshot then snapshot=KeldurnFinderSnapshot() or {} else snapshot={} end
     local ready=snapshot.available
+    availableDungeons={}
     if ready then
         local offered={}
         for _,entry in ipairs(snapshot.catalog or {}) do
-            if entry.eligible and (not snapshot.in_group or entry.id ~= 0) then offered[entry.id]=true end
+            if entry.eligible and (not snapshot.in_group or entry.id ~= 0) then
+                table.insert(availableDungeons, entry)
+                offered[entry.id]=true
+            end
         end
         for id in pairs(selected) do if not offered[id] then selected[id]=nil end end
     end
@@ -249,10 +254,9 @@ local function refresh()
         role.button:SetChecked(has(snapshot.queued and snapshot.queue_roles or roleMask,role.bit))
         enabled(role.button,ready and not snapshot.queued and has(snapshot.in_group and 7 or (snapshot.roles_allowed or 0),role.bit))
     end
-    local catalog=snapshot.catalog or {}
-    if offset >= table.getn(catalog) then offset=0 end
+    if offset >= table.getn(availableDungeons) then offset=0 end
     for i,row in ipairs(rows) do
-        local entry=catalog[offset+i]
+        local entry=availableDungeons[offset+i]
         row.id=entry and entry.id
         if entry then
             row.button:Show(); row.text:Show()
@@ -262,10 +266,9 @@ local function refresh()
                 for _, id in ipairs(snapshot.queued_dungeons or {}) do if id == entry.id then checked=true end end
             end
             row.button:SetChecked(checked and true or false)
-            enabled(row.button,ready and entry.eligible and not snapshot.queued)
+            enabled(row.button,not snapshot.queued)
             local levels=entry.id == 0 and "" or ("  "..(entry.min_level or 0).."–"..(entry.max_level or 0))
             row.text:SetText((entry.name or tostring(entry.id))..levels.."\n"..(entry.queue_text or ""))
-            row.text:SetTextColor(entry.eligible and 1 or .5, entry.eligible and 1 or .5, entry.eligible and 1 or .5)
         else row.button:Hide(); row.text:Hide() end
     end
     enabled(queue,ready and not snapshot.busy and not snapshot.queued and not snapshot.proposal)

@@ -602,8 +602,15 @@ mod tests {
         }
         script.set_dungeon_snapshot(state);
         script.tick(0.3);
+        assert!(script
+            .eval::<bool>(
+                "local rows = KeldurnFinderFrame.rows; \
+                 return rows[1].id == 4 and rows[1].button:IsShown() and rows[1].text:IsShown() \
+                 and not rows[2].button:IsShown() and not rows[2].text:IsShown()"
+            )
+            .unwrap());
         script
-            .run("KeldurnFinderFrame.rows[5].button:Click(); KeldurnFinderFrame.queue:Click()")
+            .run("KeldurnFinderFrame.rows[1].button:Click(); KeldurnFinderFrame.queue:Click()")
             .unwrap();
         assert!(script
             .take_script_calls()
