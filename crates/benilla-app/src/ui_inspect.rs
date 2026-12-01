@@ -10,11 +10,9 @@
 //! change of the gear, as of the level, is the unit-field bridge's ([`crate::field_watch`]), fired
 //! per token on a values block.
 
-use benilla_ui::script::ItemRead;
-
+use benilla_formats::RANDOM_PROPERTY_FIRST_SLOT;
+use benilla_ui::script::{InspectCall, InvSlotView, ItemRead, UiScript};
 use bevy::prelude::*;
-
-use benilla_ui::script::{InspectCall, InvSlotView, UiScript};
 
 use crate::entities::ItemDisplays;
 use crate::items::Items;
@@ -29,10 +27,8 @@ pub(crate) use live::InspectLive;
 /// `slot0 + 1` in Lua. With no item object the count is the reference's always-1 and durability,
 /// flags and locks stay inert. The block's creator guid is the maker line's (`0x5333cd` copies it
 /// to the tooltip's `+0x410`, read at `0x52e1d5`); its name is read, and the tooltip build asks
-/// it. Only the enchants broadcast, at
-/// `PLAYER_VISIBLE_ITEM_<slot>_0 + 1 + j`, and 1.12 fills PERM and TEMP alone (vmangos
-/// `SetVisibleItemSlot`, `MAX_INSPECTED_ENCHANTMENT_SLOT`). The record is read, never asked: the
-/// getters' lookup passes no callback (`0x4c8420` → `0x5f0d60` → `0x62eb40`).
+/// it. The record is read, never asked: the getters' lookup passes no callback
+/// (`0x4c8420` → `0x5f0d60` → `0x62eb40`).
 fn inspect_slot_view(
     store: &ObjectStore,
     items: &Items,
@@ -47,20 +43,25 @@ fn inspect_slot_view(
         .then(|| names.resolve_player(creator_guid, Ask::Read))
         .flatten()
         .map(str::to_string);
-    // The roll, the properties field's low word as the reference's inspect leg reads it into
-    // `+0x424`, names the suffix only: its stat lines would sit in enchant slots 2-6, which 1.12
-    // servers leave empty.
-    let roll = store.0.player_visible_item_properties(slot0);
     // The link names the permanent enchant, the block's `+0xc`, and the suffix at `+0x28`
     // (`0x4c8d5c`-`0x4c8d74` → `0x52adb0`).
     let roll = benilla_ui::script::ItemRoll {
         enchant: store.0.player_visible_item_enchant(slot0, 0).unwrap_or(0),
-        property: roll,
+        property: store.0.player_visible_item_properties(slot0),
         suffix_factor: 0,
     };
     // By entry alone (guid 0), as the reference's item cache asks: there is no item object. What
     // the getters read of it as they run, read here the same way.
     let live = crate::ui_items::live::LiveItem::record(entry, roll, items, icons, rolls);
+    // Deviation: fill random-property slots absent from the visible block from the same DBC
+    // row as chat links (`0x52b7bf`).
+    let mut fallback_ids = [0; 7];
+    if let Some(property) = rolls
+        .props
+        .and_then(|props| props.catalog.get(roll.property as i32))
+    {
+        fallback_ids[usize::from(RANDOM_PROPERTY_FIRST_SLOT)..].copy_from_slice(&property.enchants);
+    }
     Some(InvSlotView {
         item_id: entry,
         icon: live.texture(),
@@ -78,10 +79,17 @@ fn inspect_slot_view(
         // All 7 slots, as the reference's inspect leg copies them (`0x533354`), with no charges
         // and no countdown: there is no item object.
         enchants: crate::items::enchant_lines(
-            (0..7).map(|j| {
-                let id = store.0.player_visible_item_enchant(slot0, j).unwrap_or(0);
-                (j, id as i32, 0, None)
-            }),
+            fallback_ids
+                .into_iter()
+                .enumerate()
+                .map(|(slot, fallback)| {
+                    let slot = slot as u8;
+                    let id = store
+                        .0
+                        .player_visible_item_enchant(slot0, slot)
+                        .unwrap_or(fallback);
+                    (slot, id as i32, 0, None)
+                }),
             rolls.enchants,
         ),
         ..Default::default()

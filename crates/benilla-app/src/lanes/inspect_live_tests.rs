@@ -130,6 +130,90 @@ fn hosted_getters_read_the_visible_items_and_the_honor_block_as_written() {
     assert_eq!(unhosted::<(u32, u32)>(&mut app, KILLS), (0, 0), "no host");
 }
 
+#[test]
+fn inspect_tooltip_recovers_missing_random_property_enchants() {
+    use std::collections::HashMap;
+
+    use benilla_formats::{EnchantCatalog, RandomProperty, RandomPropertyCatalog};
+
+    use crate::items::{random_property_views, Enchants, RandomProperties};
+
+    const ROLL: u32 = 584;
+    const PERMANENT: u16 = FIELD_PLAYER_VISIBLE_ITEM_1_CREATOR + 3;
+    const PROPERTIES: u16 = FIELD_PLAYER_VISIBLE_ITEM_1_CREATOR + 10;
+
+    let mut app = inspecting();
+    write(&mut app, MATE, &[(PERMANENT, 1900), (PROPERTIES, ROLL)]);
+    let names = HashMap::from([
+        (1900, "Crusader".into()),
+        (1, "+4 Intellect".into()),
+        (2, "+4 Spirit".into()),
+        (3, "+5 Intellect".into()),
+    ]);
+    let enchants = Enchants(EnchantCatalog::from_rows(
+        Default::default(),
+        names.clone(),
+        Default::default(),
+    ));
+    let props = RandomProperties::new(RandomPropertyCatalog::from_rows(HashMap::from([(
+        ROLL,
+        RandomProperty {
+            suffix: "of the Owl".into(),
+            enchants: [1, 2, 0, 0, 0],
+        },
+    )])));
+    {
+        let world = app.world_mut();
+        let mut script = world.non_send_resource_mut::<UiScript>();
+        crate::ui_script::test_ui::load_tooltip_template(&script);
+        script.set_enchant_names(names);
+        script.set_random_properties(random_property_views(&props, Some(&enchants)));
+        world.insert_resource(enchants);
+        world.insert_resource(props);
+    }
+
+    let (inspect, link) = hosted::<(Vec<String>, Vec<String>)>(
+        &mut app,
+        r#"
+        ITEM_SUFFIX_TEMPLATE = "%s %s"
+        local owner = CreateFrame("Button")
+        owner:SetPoint("CENTER", 0, 0)
+        owner:SetWidth(10)
+        owner:SetHeight(10)
+        local inspectTip = CreateFrame("GameTooltip", "InspectTip", nil, "TestTooltipTemplate")
+        local linkTip = CreateFrame("GameTooltip", "LinkTip", nil, "TestTooltipTemplate")
+        local function tooltipLines(tip)
+            local lines = {}
+            for i = 1, tip:NumLines() do
+                lines[i] = getglobal(tip:GetName() .. "TextLeft" .. i):GetText() or ""
+            end
+            return lines
+        end
+        function InspectLines()
+            inspectTip:SetOwner(owner, "ANCHOR_RIGHT")
+            inspectTip:SetInventoryItem("target", 1)
+            return tooltipLines(inspectTip)
+        end
+        linkTip:SetOwner(owner, "ANCHOR_RIGHT")
+        local _, _, link = string.find(GetInventoryItemLink("target", 1), "|H([^|]+)|h")
+        linkTip:SetHyperlink(link)
+        return InspectLines(), tooltipLines(linkTip)
+        "#,
+    );
+    assert_eq!(
+        link,
+        ["Helm of the Owl", "Crusader", "+4 Intellect", "+4 Spirit"]
+    );
+    assert_eq!(inspect, link);
+
+    // An explicit value from the server takes precedence in its slot.
+    write(&mut app, MATE, &[(PERMANENT + 2, 3)]);
+    assert_eq!(
+        hosted::<Vec<String>>(&mut app, "return InspectLines()"),
+        ["Helm of the Owl", "Crusader", "+5 Intellect", "+4 Spirit"]
+    );
+}
+
 /// What the spy heard since the last take, taken.
 fn heard(app: &mut App) -> Vec<String> {
     hosted(app, "local seen = Seen; Seen = {}; return seen")
