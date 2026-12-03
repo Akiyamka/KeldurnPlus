@@ -70,12 +70,24 @@ impl NameSearch {
     /// Whether `guid_val` is a candidate of this search: the typemask, then a name already in the
     /// cache. The one test both [`scan_units`] and the VM's walk ([`crate::ui_unit::live`]) apply,
     /// so the two offer the same units.
-    pub(crate) fn candidacy<'a>(self, names: &'a NameCache, guid_val: u64) -> Candidacy<'a> {
+    ///
+    /// The name is the object's own, as `GetUnitName` reads it: a creature's by its descriptor's
+    /// `OBJECT_FIELD_ENTRY`, which a spawn point with several possible creatures sets apart from
+    /// the entry its guid was minted with. Keyed by the guid alone, such a unit would answer to
+    /// the guid's creature while its plate, tooltip and frames show the descriptor's, so a
+    /// `TargetByName` of the shown name missed with `ERR_UNIT_NOT_FOUND`. Without a descriptor
+    /// the guid's entry stands in.
+    pub(crate) fn candidacy<'a>(
+        self,
+        names: &'a NameCache,
+        guid_val: u64,
+        store: Option<&ObjectStore>,
+    ) -> Candidacy<'a> {
         if !self.accepts(guid_val) {
             return Candidacy::Outside;
         }
         names
-            .resolve_unit(guid_val, None, Ask::Read)
+            .resolve_unit(guid_val, store, Ask::Read)
             .map_or(Candidacy::Nameless, Candidacy::Named)
     }
 }
@@ -321,7 +333,7 @@ fn scan_units<'a>(
     let mut nameless = 0usize;
     let mut held = Vec::new();
     for (entity, guid, pos, store) in units {
-        match search.candidacy(names, guid) {
+        match search.candidacy(names, guid, store) {
             Candidacy::Outside => {}
             Candidacy::Nameless => nameless += 1,
             Candidacy::Named(name) => held.push(Held {
@@ -1694,5 +1706,80 @@ mod tests {
             (Some(BOBO), Some(BOBO)),
             "where it stands now"
         );
+    }
+
+    /// A spawn point with several possible creatures mints the guid with one entry and sets
+    /// `OBJECT_FIELD_ENTRY` to the creature it rolled: the unit answers to the descriptor's name,
+    /// the one its plate and frames show (`GetUnitName` reads the object), never the guid's.
+    #[test]
+    fn a_creature_answers_to_its_descriptors_entry_not_its_guids() {
+        use bevy::ecs::system::RunSystemOnce;
+        const ME: u64 = 0x10;
+        const OBJECT_FIELD_TYPE: u16 = 2;
+        const OBJECT_FIELD_ENTRY: u16 = 3;
+        const MINTED: u32 = 4_670;
+        const ROLLED: u32 = 4_675;
+        let mob = 0xF130_0000_0000_0000 | (u64::from(MINTED) << 24) | 0x77;
+        assert_eq!(benilla_protocol::guid::entry(mob), Some(MINTED));
+        let record = |name: &str| crate::names::CreatureRecord {
+            name: name.into(),
+            subname: None,
+            creature_type: 0,
+            pet_family: 0,
+            rank: 0,
+            type_flags: 0,
+            pet_spell_list: 0,
+            civilian: false,
+            racial_leader: false,
+            display_id: 0,
+        };
+        let mut names = NameCache::default();
+        names.insert_player(ME, "Me".into(), None);
+        names.insert_creature(MINTED, Some(record("Hatefury Rogue")));
+        names.insert_creature(ROLLED, Some(record("Hatefury Hellcaller")));
+        let mut world = World::new();
+        world.init_resource::<crate::ui_party::GroupState>();
+        world.init_resource::<GuidIndex>();
+        world.init_resource::<crate::net::Reputations>();
+        world.init_resource::<crate::spell::group_relation::GroupRoster>();
+        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.insert_resource(names);
+        world.spawn((
+            SelfPlayer,
+            Guid(ME),
+            Transform::default(),
+            GlobalTransform::default(),
+        ));
+        let at = Vec3::new(5.0, 0.0, 0.0);
+        let e = world
+            .spawn((
+                Guid(mob),
+                Transform::from_translation(at),
+                GlobalTransform::from_translation(at),
+                ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                    (OBJECT_FIELD_TYPE, 0x9),
+                    (OBJECT_FIELD_ENTRY, ROLLED),
+                ])),
+            ))
+            .id();
+        world.resource_mut::<GuidIndex>().0.insert(mob, e);
+        let find = |world: &mut World, query: &'static str| {
+            world
+                .run_system_once(move |scan: ByNameScan| {
+                    scan.resolve(
+                        query,
+                        NameSearch::AnyUnit,
+                        Filter::AcceptAll,
+                        Match::ExactOnly,
+                    )
+                })
+                .expect("the scan runs as a one-shot system")
+        };
+        assert_eq!(
+            find(&mut world, "Hatefury Hellcaller"),
+            Some(mob),
+            "the shown name"
+        );
+        assert_eq!(find(&mut world, "Hatefury Rogue"), None, "the guid's entry");
     }
 }

@@ -363,12 +363,14 @@ impl UnitFeedLive<'_, '_> {
             .flat_map(|origin| {
                 self.state.objects.iter().filter_map(move |(entity, guid)| {
                     let guid = guid.0;
-                    let Candidacy::Named(name) = NameSearch::AnyUnit.candidacy(names, guid) else {
+                    // Held as a unit as of here (typemask 8): one a later packet creates is not.
+                    let store = self.stores.at(guid, Some(entity)).filter(|s| s.is_unit())?;
+                    let Candidacy::Named(name) =
+                        NameSearch::AnyUnit.candidacy(names, guid, Some(store))
+                    else {
                         return None;
                     };
                     let at = self.position(entity)?;
-                    // Held as a unit as of here (typemask 8): one a later packet creates is not.
-                    let store = self.stores.at(guid, Some(entity)).filter(|s| s.is_unit())?;
                     let unit = self.relations.unit_of(guid, store);
                     Some(LiveCandidate {
                         guid,
