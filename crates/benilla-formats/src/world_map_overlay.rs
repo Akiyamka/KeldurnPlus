@@ -86,7 +86,11 @@ pub fn load_world_map_overlay_catalog(chain: &mut Chain) -> Result<WorldMapOverl
     let bytes = chain
         .read_file(WORLD_MAP_OVERLAY)
         .context("reading WorldMapOverlay.dbc")?;
-    let rs = parse(&bytes, schema(), "WorldMapOverlay")?;
+    parse_world_map_overlays(&bytes)
+}
+
+fn parse_world_map_overlays(bytes: &[u8]) -> Result<WorldMapOverlayCatalog> {
+    let rs = parse(bytes, schema(), "WorldMapOverlay")?;
     let mut by_area: HashMap<u32, Vec<WorldMapOverlay>> = HashMap::new();
     for r in rs.records() {
         let Some(world_map_area_id) = u32_at(r, 1) else {
@@ -113,7 +117,19 @@ pub fn load_world_map_overlay_catalog(chain: &mut Chain) -> Result<WorldMapOverl
             hit_rect_bottom: u32_at(r, 15).unwrap_or(0),
             hit_rect_right: u32_at(r, 16).unwrap_or(0),
         };
-        by_area.entry(world_map_area_id).or_default().push(overlay);
+        let overlays = by_area.entry(world_map_area_id).or_default();
+        // Turtle patch-Z appends legacy placements after the rows that match its map textures.
+        if !overlay.texture_name.is_empty()
+            && overlays.iter().any(|existing| {
+                existing.area_id == overlay.area_id
+                    && existing
+                        .texture_name
+                        .eq_ignore_ascii_case(&overlay.texture_name)
+            })
+        {
+            continue;
+        }
+        overlays.push(overlay);
     }
     Ok(WorldMapOverlayCatalog { by_area })
 }
@@ -121,6 +137,36 @@ pub fn load_world_map_overlay_catalog(chain: &mut Chain) -> Result<WorldMapOverl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_texture_placement_keeps_the_first_row_for_the_same_areas() {
+        let row = |id, zone, area, name, x| {
+            [
+                id, zone, area, 0, 0, 0, 0, 0, name, 252, 252, x, 5, 0, 0, 0, 0,
+            ]
+        };
+        let strings = b"\0SUNROCKRETREAT\0sunrockretreat\0WEBWINDERPATH\0";
+        let rows: [[u32; 17]; 5] = [
+            row(1, 81, 460, 1, 260),
+            row(2, 81, 1076, 31, 512),
+            row(3, 81, 460, 16, 389),
+            row(4, 81, 461, 1, 555),
+            row(5, 82, 460, 1, 672),
+        ];
+        let mut bytes = b"WDBC".to_vec();
+        for value in [rows.len() as u32, 17, 68, strings.len() as u32]
+            .into_iter()
+            .chain(rows.into_iter().flatten())
+        {
+            bytes.extend(value.to_le_bytes());
+        }
+        bytes.extend(strings);
+
+        let catalog = parse_world_map_overlays(&bytes).unwrap();
+        let offsets: Vec<_> = catalog.for_area(81).iter().map(|o| o.offset_x).collect();
+        assert_eq!(offsets, [260, 512, 555]);
+        assert_eq!(catalog.for_area(82)[0].offset_x, 672);
+    }
 
     #[test]
     fn real_world_map_overlay_has_nonempty_textures_for_teldrassil() {
