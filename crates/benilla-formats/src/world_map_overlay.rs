@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use anyhow::{Context, Result};
 use benilla_dbc::{FieldType, Schema, SchemaField};
 
-use crate::dbc::{parse, str_at, u32_at};
 use crate::Chain;
+use crate::dbc::{parse, str_at, u32_at};
 
 const WORLD_MAP_OVERLAY: &str = "DBFilesClient\\WorldMapOverlay.dbc";
 
@@ -102,14 +102,32 @@ fn parse_world_map_overlays(bytes: &[u8]) -> Result<WorldMapOverlayCatalog> {
             u32_at(r, 4).unwrap_or(0),
             u32_at(r, 5).unwrap_or(0),
         ];
+        let texture_name = str_at(&rs, r, 8).unwrap_or_default();
+        let mut texture_width = u32_at(r, 9).unwrap_or(0);
+        let texture_height = u32_at(r, 10).unwrap_or(0);
+        // These Turtle rows omit a transparent right column from the numbered BLP grid.
+        // One pixel of width makes FrameXML count that column and start the next row at the right file.
+        if matches!(
+            (
+                world_map_area_id,
+                &area_id,
+                texture_name.as_str(),
+                texture_width,
+                texture_height
+            ),
+            (81, [1076, 0, 0, 0], "WEBWINDERPATH", 256, 324)
+                | (511, [5052, 0, 0, 0], "KANEQNUUN", 512, 430)
+        ) {
+            texture_width += 1;
+        }
         let overlay = WorldMapOverlay {
             world_map_area_id,
             area_id,
             map_point_x: u32_at(r, 6).unwrap_or(0),
             map_point_y: u32_at(r, 7).unwrap_or(0),
-            texture_name: str_at(&rs, r, 8).unwrap_or_default(),
-            texture_width: u32_at(r, 9).unwrap_or(0),
-            texture_height: u32_at(r, 10).unwrap_or(0),
+            texture_name,
+            texture_width,
+            texture_height,
             offset_x: u32_at(r, 11).unwrap_or(0),
             offset_y: u32_at(r, 12).unwrap_or(0),
             hit_rect_top: u32_at(r, 13).unwrap_or(0),
@@ -138,6 +156,18 @@ fn parse_world_map_overlays(bytes: &[u8]) -> Result<WorldMapOverlayCatalog> {
 mod tests {
     use super::*;
 
+    fn catalog_from_rows(rows: &[[u32; 17]], strings: &[u8]) -> WorldMapOverlayCatalog {
+        let mut bytes = b"WDBC".to_vec();
+        for value in [rows.len() as u32, 17, 68, strings.len() as u32]
+            .into_iter()
+            .chain(rows.iter().flatten().copied())
+        {
+            bytes.extend(value.to_le_bytes());
+        }
+        bytes.extend(strings);
+        parse_world_map_overlays(&bytes).unwrap()
+    }
+
     #[test]
     fn duplicate_texture_placement_keeps_the_first_row_for_the_same_areas() {
         let row = |id, zone, area, name, x| {
@@ -153,19 +183,30 @@ mod tests {
             row(4, 81, 461, 1, 555),
             row(5, 82, 460, 1, 672),
         ];
-        let mut bytes = b"WDBC".to_vec();
-        for value in [rows.len() as u32, 17, 68, strings.len() as u32]
-            .into_iter()
-            .chain(rows.into_iter().flatten())
-        {
-            bytes.extend(value.to_le_bytes());
-        }
-        bytes.extend(strings);
-
-        let catalog = parse_world_map_overlays(&bytes).unwrap();
+        let catalog = catalog_from_rows(&rows, strings);
         let offsets: Vec<_> = catalog.for_area(81).iter().map(|o| o.offset_x).collect();
         assert_eq!(offsets, [260, 512, 555]);
         assert_eq!(catalog.for_area(82)[0].offset_x, 672);
+    }
+
+    #[test]
+    fn turtle_overlays_keep_the_transparent_column_in_the_tile_grid() {
+        let strings = b"\0WEBWINDERPATH\0KANEQNUUN\0";
+        let rows = [
+            [
+                438, 81, 1076, 0, 0, 0, 0, 0, 1, 256, 324, 512, 256, 0, 0, 0, 0,
+            ],
+            [
+                626, 511, 5052, 0, 0, 0, 0, 0, 15, 512, 430, 237, 129, 0, 0, 0, 0,
+            ],
+            [
+                928, 82, 1076, 0, 0, 0, 0, 0, 1, 256, 324, 512, 256, 0, 0, 0, 0,
+            ],
+        ];
+        let catalog = catalog_from_rows(&rows, strings);
+        assert_eq!(catalog.for_area(81)[0].texture_width, 257);
+        assert_eq!(catalog.for_area(511)[0].texture_width, 513);
+        assert_eq!(catalog.for_area(82)[0].texture_width, 256);
     }
 
     #[test]
