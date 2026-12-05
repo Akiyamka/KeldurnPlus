@@ -1,11 +1,10 @@
 # Keldurn Plus launcher
 
-The launcher reads an existing official-launcher resource store. It never downloads,
+The launcher reads an existing vd-native Data folder or a legacy official-launcher resource store. It never downloads,
 updates, copies, or converts game assets. Build from the workspace with the prepared
 project environment:
 
 ```sh
-cd /path/to/workspace/KeldurnPlus
 bash scripts/keldurn-build-env.sh cargo build --locked --release -p keldurn-plus --jobs 2
 ```
 
@@ -13,27 +12,26 @@ Launch through the same wrapper, choosing a project-local state folder:
 
 ```sh
 bash scripts/keldurn-build-env.sh target/release/keldurn-plus \
-  --data /path/to/workspace/Keldurn/KeldurnData/Data \
-  --state-dir /path/to/workspace/KeldurnPlus/.build/state/player
+  --data /path/to/vd-native/profile/client/Data \
+  --state-dir .build/state/player
 ```
 
 The launcher sets the game's `BENILLA_HOME` to `--state-dir`; settings and addons
 stay in that folder. This keeps them separate from the official installation and
 other test profiles. Without `--state-dir`, state defaults to `.keldurn-state`
-beside the executable. Keep state under `/path/to/workspace` unless an external
-write location has been explicitly approved.
+beside the executable.
 
 Other modes, using the resulting executable through the wrapper:
 
 ```sh
-bash scripts/keldurn-build-env.sh target/release/keldurn-plus --data /path/to/KeldurnData/Data --check-data
+bash scripts/keldurn-build-env.sh target/release/keldurn-plus --data /path/to/vd-native/profile/client/Data --check-data
 bash scripts/keldurn-build-env.sh target/release/keldurn-plus --data /path/to/KeldurnData/Data --check-data --verify-hashes
-bash scripts/keldurn-build-env.sh target/release/keldurn-plus --data /path/to/KeldurnData/Data --state-dir /path/to/workspace/KeldurnPlus/.build/state/offline --offline
+bash scripts/keldurn-build-env.sh target/release/keldurn-plus --data /path/to/KeldurnData/Data --state-dir .build/state/offline --offline
 bash scripts/keldurn-build-env.sh target/release/keldurn-plus --logout
 ```
 
-`--check-data` validates the complete active manifest inventory; `--verify-hashes`
-also streams SHA-256 checks of the selected manifest and each distinct object.
+`--check-data` checks the selected data source. With a legacy resource manifest,
+`--verify-hashes` also streams SHA-256 checks of the manifest and each distinct object.
 `--offline` opens the game UI with networking disabled. These two modes never
 construct an authentication client, read the keyring, or open a browser.
 
@@ -59,6 +57,16 @@ The account session and admission metadata are retained in memory, and game
 credentials are supplied only through the process environment. Tokens and
 credentials are not written to launcher state or logs. The launcher retains
 admission extensions in memory for negotiated gameplay features.
+
+## KeldurnNarrator
+
+To install Narrator and fetch the CatQuest archives into the chosen client profile, run from the repository root:
+
+```sh
+python3 scripts/keldurn-narrator-setup.py --state .keldurn-state
+```
+
+See the [Narrator notice](addons/KeldurnNarrator/NOTICE) for attribution and voice-pack terms.
 
 ## Desktop dungeon finder
 
@@ -95,7 +103,7 @@ fixtures does not establish those live outcomes.
 Unit tests need no game engine, account, real browser, or real keyring:
 
 ```sh
-bash /path/to/workspace/KeldurnPlus/scripts/keldurn-build-env.sh cargo test --locked -p keldurn-plus --lib --no-default-features
+bash scripts/keldurn-build-env.sh cargo test --locked -p keldurn-plus --lib --no-default-features
 ```
 
 Tests use generated local TLS certificates, loopback servers, an in-memory store,

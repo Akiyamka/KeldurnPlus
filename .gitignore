@@ -45,3 +45,9 @@ __pycache__/
 # Shared, rootless development SDK; never commit downloaded RPM contents.
 .keldurn-sdk/
 .build/
+
+# Keldurn Plus runtime state and local data/config paths.
+/.keldurn-state/
+/.env
+*.mpq
+*.MPQ

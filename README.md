@@ -1,13 +1,31 @@
 # Keldurn Plus
 
-Project root: `/path/to/workspace/KeldurnPlus`; worktrees live beside it.
-Read [the local setup instructions](docs/KELDURN-SETUP.md) before building.
-See [the Keldurn launcher guide](crates/keldurn-plus/README.md) for launching with
-separate local state and opening the desktop dungeon finder with `/kfinder`.
-Use `bash scripts/keldurn-build-env.sh cargo ...` so caches, temporary files and
-build artifacts remain inside the project. Existing Rust 1.98.1 is read directly;
-the setup scripts do not install or update a user-global toolchain. Any write
-outside `/path/to/workspace` requires separate explicit user approval.
+Keldurn Plus is a native Rust and Bevy client built on [Everwood](https://github.com/pkuzic/benilla-everwood_graphics), the graphics fork of [benilla](https://github.com/samwhosung/benilla). It uses the game data from an existing Keldurn vd-native installation for Turtle WoW. The client includes the Keldurn Finder addon and keeps settings and addons in a separate profile.
+
+## Build
+
+Use the Rust toolchain pinned in `rust-toolchain.toml`. On Linux, install `pkg-config`, ALSA development headers and libudev development headers. On Windows, use the x64 MSVC Rust toolchain and the C++ build tools with a Windows SDK.
+
+```sh
+cargo build --locked --release -p keldurn-plus
+```
+
+On Linux, use the [project-local build environment](docs/KELDURN-SETUP.md) if you build with the repository's Fedora SDK. Use the same cargo command through the wrapper.
+
+## Run
+
+Pass the `profile/client/Data` folder of an existing vd-native installation. It contains the base MPQs and Turtle WoW patch archives. The client opens the data read-only. Point `--state-dir` to a separate writable profile.
+
+```sh
+target/release/keldurn-plus --check-data --data "/path/to/vd-native/profile/client/Data"
+target/release/keldurn-plus --data "/path/to/vd-native/profile/client/Data" --state-dir ".keldurn-state"
+```
+
+On Windows the executable in `target/release` is `keldurn-plus.exe`. See the [launcher guide](crates/keldurn-plus/README.md) for offline mode and Keldurn Finder. Adapted addons are maintained in the companion `KeldurnPlusAddons` repository. The Windows updater is maintained in `KeldurnPlusLoader`.
+
+The source is licensed under MIT or Apache-2.0. See [third-party credits](THIRD-PARTY.md) and [the Narrator notice](crates/keldurn-plus/addons/KeldurnNarrator/NOTICE) for bundled and external components.
+
+---
 
 # benilla — Everwood graphics
 
