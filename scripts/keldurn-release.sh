@@ -17,7 +17,9 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 common=$(cd -- "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)/.." && pwd)
 artifacts="$common/.build/artifacts"
 logs="$common/.build/logs"
-# --check-data target: the official vd-native client's Turtle MPQ chain (see keldurn-play.sh).
+# --check-data target: the official vd-native client's Turtle MPQ chain, from KELDURN_PLUS_DATA
+# in the environment or in .env at the main checkout's root (see keldurn-play.sh).
+if [[ -f $common/.env ]]; then set -a; . "$common/.env"; set +a; fi
 
 jobs=$(( $(nproc) / 2 > 0 ? $(nproc) / 2 : 1 ))
 allow_dirty=0
@@ -35,7 +37,8 @@ done
 
 die() { echo "keldurn-release: $*" >&2; exit 1; }
 
-data="${KELDURN_PLUS_DATA:?set KELDURN_PLUS_DATA to the vd-native Data folder}"
+data=${KELDURN_PLUS_DATA:-}
+[[ -n $data ]] || die "set KELDURN_PLUS_DATA to the vd-native Data folder (environment or $common/.env)"
 
 source_rev=$(git -C "$root" rev-parse HEAD)
 rev=$(git -C "$root" rev-parse --short=8 HEAD)

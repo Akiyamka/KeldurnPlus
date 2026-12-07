@@ -7,12 +7,14 @@
 # checked against that sidecar before launch.
 # Override with KELDURN_PLUS_BIN=/path/to/binary.
 # State: .build/state/manual-play (settings, AddOns, SavedVariables).
-# Data:  the official client's Turtle MPQ chain (set KELDURN_PLUS_DATA), opened read-only.
+# Data:  the official client's Turtle MPQ chain, opened read-only. Set KELDURN_PLUS_DATA in the
+#        environment or in .env at the repository root (ignored by Git).
 # Output goes to .build/logs/desktop-launch-<UTC>.log.
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-data="${KELDURN_PLUS_DATA:?set KELDURN_PLUS_DATA to the vd-native Data folder}"
+if [[ -f $root/.env ]]; then set -a; . "$root/.env"; set +a; fi
+data=${KELDURN_PLUS_DATA:-}
 state="$root/.build/state/manual-play"
 logs="$root/.build/logs"
 
@@ -21,6 +23,8 @@ fail() {
     command -v notify-send >/dev/null && notify-send -a "Keldurn Plus" "Keldurn Plus failed to start" "$*" || true
     exit 1
 }
+
+[[ -n $data ]] || fail "set KELDURN_PLUS_DATA to the vd-native Data folder (environment or $root/.env)"
 
 bin=${KELDURN_PLUS_BIN:-}
 if [[ -z $bin ]]; then

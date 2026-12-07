@@ -2,8 +2,8 @@
 
 These rules override conflicting upstream workflow/setup instructions below.
 
-- Work only inside `/path/to/workspace`, including this repository and its
-  worktrees. Any write outside that tree requires separate explicit user approval
+- Work only inside the workspace (the parent folder of this repository), including this
+  repository and its worktrees. Any write outside that tree requires separate explicit user approval
   before execution, including system packages, toolchain installs, user-global
   caches, shell profiles, credentials and keyring state. Reading existing tools
   and caches is allowed; do not treat general task approval as approval to modify
@@ -17,14 +17,14 @@ These rules override conflicting upstream workflow/setup instructions below.
 - Each implementation agent works in its own branch/worktree. Root reviews
   agent results and merges reviewed branches locally; agents never merge their
   own work into main or publish code without an explicit request.
-- Keep the official Keldurn install, `/path/to/workspace/Keldurn`, read-only: never
+- Keep the official Keldurn install, `../Keldurn`, read-only: never
   create, edit or delete anything in it, including its `KeldurnData/settings/AddOns`.
-  Addon changes go to `.build/state/manual-play/AddOns` or `crates/keldurn-plus/addons`.
-  See `/path/to/workspace/AGENTS.md`.
+  Addon changes go to the companion `../KeldurnPlusAddons` repository or `crates/keldurn-plus/addons`.
+  See `../AGENTS.md`.
 - No unattended login to the player's account; no asset/token/session files in Git.
 - This project was called `keldurn-linux`. Some legacy names stay on purpose (the keyring
-  `application`, the `.keldurn-linux-owned` marker) and branches still use the old crate path;
-  see "Names and the legacy names that remain" in `/path/to/workspace/AGENTS.md`.
+  `application`, the `.keldurn-linux-owned` marker);
+  see "Names and the legacy names that remain" in `../AGENTS.md`.
 
 # Upstream benilla instructions
 
