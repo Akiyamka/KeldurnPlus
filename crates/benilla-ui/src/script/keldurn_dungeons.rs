@@ -38,7 +38,10 @@ pub struct DungeonEntryView {
     pub min_level: u8,
     pub max_level: u8,
     pub eligible: bool,
-    pub queue_text: String,
+    /// Solo queue counts, for the solo tab.
+    pub solo_text: String,
+    /// Group queue counts, for the party tab.
+    pub group_text: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -227,7 +230,8 @@ impl DungeonSnapshot {
             row.set("min_level", d.min_level)?;
             row.set("max_level", d.max_level)?;
             row.set("eligible", d.eligible)?;
-            row.set("queue_text", d.queue_text.clone())?;
+            row.set("solo_text", d.solo_text.clone())?;
+            row.set("group_text", d.group_text.clone())?;
             entries.set(i + 1, row)?;
         }
         table.set("catalog", entries)?;
@@ -344,7 +348,8 @@ mod tests {
                     min_level: 10,
                     max_level: 60,
                     eligible: true,
-                    queue_text: String::new(),
+                    solo_text: String::new(),
+                    group_text: String::new(),
                 })
                 .collect(),
             ..Default::default()
@@ -577,7 +582,7 @@ mod tests {
         script.set_dungeon_snapshot(available());
         script.run("SlashCmdList.KELDURNFINDER()").unwrap();
         script.tick(0.3);
-        script.run("for i=2,5 do KeldurnFinderFrame.rows[i].button:Click() end; KeldurnFinderFrame.queue:Click()").unwrap();
+        script.run("for i=2,5 do KeldurnFinderFrame.solo.rows[i].button:Click() end; KeldurnFinderFrame.solo.queue:Click()").unwrap();
         assert!(script
             .take_script_calls()
             .contains(&ScriptCall::KeldurnDungeon(DungeonIntent::Join {
@@ -713,7 +718,7 @@ mod tests {
         script.run("SlashCmdList.KELDURNFINDER()").unwrap();
         script.tick(0.3);
         script
-            .run("for i=2,4 do KeldurnFinderFrame.rows[i].button:Click() end")
+            .run("for i=2,4 do KeldurnFinderFrame.solo.rows[i].button:Click() end")
             .unwrap();
         for entry in &mut state.catalog {
             entry.eligible = entry.id == 4;
@@ -722,13 +727,13 @@ mod tests {
         script.tick(0.3);
         assert!(script
             .eval::<bool>(
-                "local rows = KeldurnFinderFrame.rows; \
+                "local rows = KeldurnFinderFrame.solo.rows; \
                  return rows[1].id == 4 and rows[1].button:IsShown() and rows[1].text:IsShown() \
                  and not rows[2].button:IsShown() and not rows[2].text:IsShown()"
             )
             .unwrap());
         script
-            .run("KeldurnFinderFrame.rows[1].button:Click(); KeldurnFinderFrame.queue:Click()")
+            .run("KeldurnFinderFrame.solo.rows[1].button:Click(); KeldurnFinderFrame.solo.queue:Click()")
             .unwrap();
         assert!(script
             .take_script_calls()
@@ -741,7 +746,7 @@ mod tests {
         script.set_dungeon_snapshot(replacement);
         script.tick(0.3);
         script
-            .run("KeldurnFinderFrame.rows[1].button:Click(); KeldurnFinderFrame.queue:Click()")
+            .run("KeldurnFinderFrame.solo.rows[1].button:Click(); KeldurnFinderFrame.solo.queue:Click()")
             .unwrap();
         assert!(script
             .take_script_calls()
@@ -749,6 +754,192 @@ mod tests {
                 roles: 4,
                 dungeons: vec![2]
             })));
+        assert!(script.errors().is_empty(), "{:?}", script.errors());
+    }
+
+    /// The solo tab offers only the roles the class may queue as: a warrior (tank and damage)
+    /// cannot tick Healer, and a disabled box swallows the click.
+    #[test]
+    fn solo_roles_follow_the_class_and_keep_up_to_three_dungeons() {
+        let mut script = addon();
+        let mut state = available();
+        state.roles_allowed = 5;
+        script.set_dungeon_snapshot(state);
+        script.run("SlashCmdList.KELDURNFINDER()").unwrap();
+        script.tick(0.3);
+        assert_eq!(
+            script
+                .eval::<String>("return KeldurnFinderFrame.CurrentTab()")
+                .unwrap(),
+            "solo"
+        );
+        assert!(script
+            .eval::<bool>(
+                "local r = KeldurnFinderFrame.solo.roles; \
+                 return r[1].button:IsEnabled() == 1 and r[2].button:IsEnabled() ~= 1 \
+                 and r[3].button:IsEnabled() == 1"
+            )
+            .unwrap());
+        script
+            .run(
+                "local f = KeldurnFinderFrame.solo; f.roles[2].button:Click(); \
+                 f.roles[1].button:Click(); f.rows[2].button:Click(); f.rows[3].button:Click(); \
+                 f.queue:Click()",
+            )
+            .unwrap();
+        assert!(script
+            .take_script_calls()
+            .contains(&ScriptCall::KeldurnDungeon(DungeonIntent::Join {
+                roles: 5,
+                dungeons: vec![1, 2]
+            })));
+        assert!(script.errors().is_empty(), "{:?}", script.errors());
+    }
+
+    /// The party tab is a different request: the leader ticks the roles the party still needs
+    /// (any role, whatever the leader's class) and exactly one dungeon, and the solo tab's
+    /// choices stay apart from it.
+    #[test]
+    fn the_party_tab_picks_one_dungeon_and_the_roles_still_missing() {
+        let mut script = addon();
+        let mut state = available();
+        state.roles_allowed = 5;
+        script.set_dungeon_snapshot(state.clone());
+        script.run("SlashCmdList.KELDURNFINDER()").unwrap();
+        script.tick(0.3);
+        script
+            .run("KeldurnFinderFrame.solo.rows[2].button:Click(); KeldurnFinderFrame.solo.rows[3].button:Click()")
+            .unwrap();
+        // Out of a party, the party tab explains itself and offers nothing to click.
+        script.run("KeldurnFinderFrame.SelectTab('party')").unwrap();
+        script.tick(0.3);
+        assert!(script
+            .eval::<bool>(
+                "local f = KeldurnFinderFrame.party; return f:IsShown() \
+                 and not KeldurnFinderFrame.solo:IsShown() and f.queue:IsEnabled() ~= 1 \
+                 and f.roles[2].button:IsEnabled() ~= 1 and f.rows[1].button:IsEnabled() ~= 1"
+            )
+            .unwrap());
+        // Joining a party as its leader moves the finder to the party tab.
+        script.run("KeldurnFinderFrame.SelectTab('solo')").unwrap();
+        state.in_group = true;
+        state.leader = true;
+        state.party_members = 3;
+        script.set_dungeon_snapshot(state.clone());
+        script.tick(0.3);
+        assert_eq!(
+            script
+                .eval::<String>("return KeldurnFinderFrame.CurrentTab()")
+                .unwrap(),
+            "party"
+        );
+        assert!(script
+            .eval::<bool>(
+                "local f = KeldurnFinderFrame.party; \
+                 return f.rows[1].id == 1 and f.roles[2].button:IsEnabled() == 1 \
+                 and f.queue:IsEnabled() ~= 1 \
+                 and KeldurnFinderFrame.solo.queue:IsEnabled() ~= 1"
+            )
+            .unwrap());
+        script
+            .run(
+                "local f = KeldurnFinderFrame.party; f.rows[1].button:Click(); \
+                 f.rows[2].button:Click(); f.roles[2].button:Click(); f.roles[3].button:Click()",
+            )
+            .unwrap();
+        script.tick(0.3);
+        assert!(script
+            .eval::<bool>(
+                "local f = KeldurnFinderFrame.party; \
+                 return f.rows[1].button:GetChecked() ~= 1 and f.rows[2].button:GetChecked() == 1"
+            )
+            .unwrap());
+        assert_eq!(
+            script
+                .eval::<String>("return KeldurnFinderFrame.party.listCaption:GetText()")
+                .unwrap(),
+            "Choose one dungeon. Open slots: 2 · search for Tank: 0, Heal: 1, DD: 1."
+        );
+        script
+            .run("KeldurnFinderFrame.party.queue:Click()")
+            .unwrap();
+        assert!(script
+            .take_script_calls()
+            .contains(&ScriptCall::KeldurnDungeon(DungeonIntent::FindMore {
+                dungeon: 2,
+                tank: 0,
+                healer: 1,
+                damage: 1
+            })));
+        // Leaving the party brings back the solo tab with its own choices intact.
+        state.in_group = false;
+        state.leader = false;
+        state.party_members = 0;
+        script.set_dungeon_snapshot(state);
+        script.tick(0.3);
+        assert!(script
+            .eval::<bool>(
+                "local f = KeldurnFinderFrame.solo; return KeldurnFinderFrame.CurrentTab() == 'solo' \
+                 and f.rows[2].button:GetChecked() == 1 and f.rows[3].button:GetChecked() == 1"
+            )
+            .unwrap());
+        assert!(script.errors().is_empty(), "{:?}", script.errors());
+    }
+
+    /// Each dungeon tab shows its own queue: solo counts on the solo tab, group counts on the
+    /// party tab.
+    #[test]
+    fn each_tab_shows_only_its_own_queue_counts() {
+        let mut script = addon();
+        let mut state = available();
+        for entry in &mut state.catalog {
+            entry.solo_text = "Solo queue · Tank: 1, Heal: 0, DD: 3".to_owned();
+            entry.group_text = "Group queue · Tank: 0, Heal: 1, DD: 0".to_owned();
+        }
+        script.set_dungeon_snapshot(state);
+        script.run("SlashCmdList.KELDURNFINDER()").unwrap();
+        script.tick(0.3);
+        let row_text = |script: &UiScript, panel: &str| {
+            script
+                .eval::<String>(&format!(
+                    "return KeldurnFinderFrame.{panel}.rows[2].text:GetText()"
+                ))
+                .unwrap()
+        };
+        assert_eq!(
+            row_text(&script, "solo"),
+            "[10 - 60] Fixture 1\nSolo queue · Tank: 1, Heal: 0, DD: 3"
+        );
+        assert_eq!(
+            row_text(&script, "party"),
+            "[10 - 60] Fixture 2\nGroup queue · Tank: 0, Heal: 1, DD: 0"
+        );
+        // Random has no level range of its own.
+        assert!(script
+            .eval::<String>("return KeldurnFinderFrame.solo.rows[1].text:GetText()")
+            .unwrap()
+            .starts_with("Fixture 0\n"));
+        assert!(script.errors().is_empty(), "{:?}", script.errors());
+    }
+
+    /// A party member who does not lead sees why the party search is closed to them.
+    #[test]
+    fn only_the_leader_may_search_for_the_party() {
+        let mut script = addon();
+        let mut state = available();
+        state.in_group = true;
+        state.party_members = 2;
+        script.set_dungeon_snapshot(state);
+        script.run("SlashCmdList.KELDURNFINDER()").unwrap();
+        script.tick(0.3);
+        assert!(script
+            .eval::<bool>(
+                "local f = KeldurnFinderFrame.party; return f:IsShown() \
+                 and f.hint:GetText() == 'Only the party leader can search for players.' \
+                 and f.queue:IsEnabled() ~= 1 and f.destination:IsEnabled() ~= 1 \
+                 and f.roles[1].button:IsEnabled() ~= 1"
+            )
+            .unwrap());
         assert!(script.errors().is_empty(), "{:?}", script.errors());
     }
 
@@ -787,9 +978,13 @@ mod tests {
             )
             .unwrap());
         script.run("KeldurnFinderMinimapButton:Click()").unwrap();
-        assert!(script.eval::<bool>("return KeldurnFinderFrame:IsShown()").unwrap());
+        assert!(script
+            .eval::<bool>("return KeldurnFinderFrame:IsShown()")
+            .unwrap());
         script.run("KeldurnFinderMinimapButton:Click()").unwrap();
-        assert!(!script.eval::<bool>("return KeldurnFinderFrame:IsShown()").unwrap());
+        assert!(!script
+            .eval::<bool>("return KeldurnFinderFrame:IsShown()")
+            .unwrap());
         // The saved angle arrives after the file ran; ADDON_LOADED re-places the button.
         script.run("KeldurnFinderMinimapAngle=180").unwrap();
         script.fire_event(

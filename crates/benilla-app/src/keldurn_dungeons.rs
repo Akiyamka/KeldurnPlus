@@ -228,10 +228,8 @@ impl DungeonState {
                     remaining(*at, s.lockout, now)
                 ),
                 Some((s, at)) if s.state == 2 => format!(
-                    "Group search · need T/H/D {}/{}/{} · {} seconds",
-                    s.need_tank,
-                    s.need_healer,
-                    s.need_damage,
+                    "Group search · need {} · {} seconds",
+                    roles_text(s.need_tank, s.need_healer, s.need_damage),
                     u64::from(s.waited)
                         .saturating_add(now.saturating_duration_since(*at).as_secs())
                 ),
@@ -258,16 +256,18 @@ impl DungeonState {
                 // Native desktop `KeldurnLFG.xml:199`: a party may select a lower-level dungeon.
                 eligible: self.level >= u32::from(d.min_level)
                     && (in_group || self.level <= u32::from(d.max_level)),
-                queue_text: self
-                    .counts
-                    .get(&d.id)
-                    .map(|c| {
-                        format!(
-                            "Solo T/H/D {}/{}/{} · Groups {}/{}/{}",
-                            c.solo[0], c.solo[1], c.solo[2], c.group[0], c.group[1], c.group[2]
-                        )
-                    })
-                    .unwrap_or_default(),
+                solo_text: self.counts.get(&d.id).map_or_else(String::new, |c| {
+                    format!(
+                        "Solo queue · {}",
+                        roles_text(c.solo[0], c.solo[1], c.solo[2])
+                    )
+                }),
+                group_text: self.counts.get(&d.id).map_or_else(String::new, |c| {
+                    format!(
+                        "Group queue · {}",
+                        roles_text(c.group[0], c.group[1], c.group[2])
+                    )
+                }),
             })
             .collect();
         // Native desktop adds roulette locally only after extended status (`KeldurnLFG.xml:204`).
@@ -279,9 +279,9 @@ impl DungeonState {
                         id: 0,
                         name: self.name(0),
                         eligible: true,
-                        queue_text: format!(
-                            "Level band T/H/D {}/{}/{}",
-                            extended.tank, extended.healer, extended.damage
+                        solo_text: format!(
+                            "Level band · {}",
+                            roles_text(extended.tank, extended.healer, extended.damage)
                         ),
                         ..Default::default()
                     },
@@ -342,6 +342,15 @@ impl DungeonState {
         }
         self.pending.push((intent, now));
     }
+}
+
+/// Role counts as the finder shows them: "Tank: 1, Heal: 0, DD: 3".
+fn roles_text(
+    tank: impl std::fmt::Display,
+    healer: impl std::fmt::Display,
+    damage: impl std::fmt::Display,
+) -> String {
+    format!("Tank: {tank}, Heal: {healer}, DD: {damage}")
 }
 
 fn remaining(at: Instant, seconds: u32, now: Instant) -> u32 {
