@@ -28,26 +28,45 @@ pub fn enabled(metadata: &serde_json::Map<String, serde_json::Value>) -> bool {
 }
 
 pub fn install(state: &Path) -> Result<()> {
+    install_owned(
+        state,
+        "KeldurnFinder",
+        ".keldurn-linux-owned",
+        OWNER,
+        &FILES,
+    )
+}
+
+/// Write an addon we own into the local state's `AddOns/<name>`, marked by `marker` holding
+/// `owner`; refuse a folder without that marker, so a player's own addon of the same name stays.
+pub(crate) fn install_owned(
+    state: &Path,
+    name: &str,
+    marker: &str,
+    owner: &str,
+    files: &[(&str, &str)],
+) -> Result<()> {
     let addons = state.join("AddOns");
     reject_symlink(&addons)?;
     std::fs::create_dir_all(&addons).context("creating local addon directory")?;
-    let owned = addons.join("KeldurnFinder");
+    let owned = addons.join(name);
     reject_symlink(&owned)?;
-    let marker = owned.join(".keldurn-linux-owned");
+    let marker = owned.join(marker);
     if owned.exists() {
         reject_symlink(&marker)?;
-        if std::fs::read_to_string(&marker).ok().as_deref() != Some(OWNER) {
-            bail!("local KeldurnFinder directory is not owned by this launcher");
+        if std::fs::read_to_string(&marker).ok().as_deref() != Some(owner) {
+            bail!("local {name} directory is not owned by this launcher");
         }
     } else {
-        std::fs::create_dir(&owned).context("creating owned finder addon")?;
-        std::fs::write(&marker, OWNER).context("marking owned finder addon")?;
+        std::fs::create_dir(&owned).with_context(|| format!("creating owned {name} addon"))?;
+        std::fs::write(&marker, owner).with_context(|| format!("marking owned {name} addon"))?;
     }
-    for (name, content) in FILES {
-        let path = owned.join(name);
+    for (file, content) in files {
+        let path = owned.join(file);
         reject_symlink(&path)?;
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(content) {
-            std::fs::write(path, content).context("updating owned finder addon")?;
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(*content) {
+            std::fs::write(path, content)
+                .with_context(|| format!("updating owned {name} addon"))?;
         }
     }
     Ok(())

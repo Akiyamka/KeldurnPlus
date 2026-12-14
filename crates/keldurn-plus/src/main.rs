@@ -92,6 +92,7 @@ fn launch() -> Result<()> {
         return Ok(());
     };
     keldurn_plus::finder::install(&state)?;
+    keldurn_plus::vault::install(&state)?;
     std::env::set_var("KELDURN_EXTENSIONS", "1");
     // Keldurn's realm runs Turtle WoW and checks the Turtle client's integrity hash at logon.
     std::env::set_var("KELDURN_TURTLE", "1");

@@ -121,6 +121,7 @@ mod zone_skybox;
 mod game_tip;
 mod keldurn_battlegrounds;
 mod keldurn_dungeons;
+mod keldurn_vault;
 mod opaque2d;
 /// Where "the client is going down" is observed, in `Last`; every system that persists state on the
 /// way out registers through it.

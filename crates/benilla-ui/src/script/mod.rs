@@ -120,6 +120,7 @@ pub mod keldurn_battlegrounds;
 pub mod keldurn_cast;
 pub mod keldurn_dungeons;
 pub mod keldurn_quest;
+pub mod keldurn_vault;
 pub mod keldurn_voice;
 mod lfg;
 pub mod live;
@@ -798,6 +799,7 @@ fn install_in_game(lua: &Lua) -> mlua::Result<()> {
     denied::install(lua)?;
     lfg::install(lua)?;
     keldurn_battlegrounds::install(lua)?;
+    keldurn_vault::install(lua)?;
     keldurn_dungeons::install(lua)?;
     keldurn_cast::install(lua)?;
     keldurn_quest::install(lua)?;

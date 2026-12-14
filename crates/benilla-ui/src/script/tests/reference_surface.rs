@@ -15,6 +15,10 @@ const BEYOND_1_12: &[&str] = &[
     "KeldurnFinderAction",
     "KeldurnBattlegroundSnapshot",
     "KeldurnBattlegroundAction",
+    // Keldurn fork: the guild vault window (channel 6) reads the vault snapshot and submits typed
+    // intents; 1.12 has no guild bank.
+    "KeldurnVaultSnapshot",
+    "KeldurnVaultAction",
     // Keldurn fork: negotiated quest capacity20..40, with the exact native alias; stock fields stay20.
     "GetQuestLogCapacity",
     "BenillaQuestLogCapacity",

@@ -21,7 +21,12 @@ fn payload_icon(script: &benilla_ui::script::UiScript, covered: bool) -> Option<
     if covered {
         return None;
     }
-    match script.cursor_payload()? {
+    // Keldurn deviation: with no payload, the guild vault addon's held item shows its icon the
+    // same way (`KeldurnVaultAction("hold", icon)`); 1.12 has no guild vault.
+    let Some(payload) = script.cursor_payload() else {
+        return script.vault_held_icon();
+    };
+    match payload {
         CursorPayload::Item(i) => i.texture,
         CursorPayload::Spell(s) => s.texture,
         CursorPayload::Action(a) => a.texture,

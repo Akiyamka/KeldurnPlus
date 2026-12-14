@@ -7,6 +7,7 @@ pub mod finder;
 pub mod quest_history;
 pub mod session;
 pub mod transport;
+pub mod vault;
 
 #[cfg(test)]
 mod test_support;

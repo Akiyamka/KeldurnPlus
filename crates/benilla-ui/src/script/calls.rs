@@ -30,6 +30,8 @@ pub enum ScriptCall {
     /// Fork-owned desktop dungeon finder intent, applied synchronously by the host.
     KeldurnDungeon(super::keldurn_dungeons::DungeonIntent),
     KeldurnBattleground(super::keldurn_battlegrounds::BattlegroundIntent),
+    /// Fork-owned guild vault intent (`KeldurnVault` addon), applied by the host.
+    KeldurnVault(super::keldurn_vault::VaultIntent),
     /// `TargetUnit`, `AssistUnit`, `AssistByName` and `TargetLastEnemy`.
     Select {
         request: SelectionRequest,

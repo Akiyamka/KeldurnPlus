@@ -5,6 +5,7 @@
 pub mod battlegrounds;
 pub mod dungeons;
 pub mod quests;
+pub mod vault;
 
 use std::io;
 

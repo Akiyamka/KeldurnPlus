@@ -1,0 +1,5 @@
+## Interface: 11200
+## Title: Keldurn Vault
+## Notes: The guild vault window.
+## DefaultState: enabled
+KeldurnVault.lua

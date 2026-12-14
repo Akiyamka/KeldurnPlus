@@ -1142,6 +1142,8 @@ mod trainer_tests;
 #[cfg(test)]
 mod auction_tests;
 #[cfg(test)]
+mod keldurn_vault_tests;
+#[cfg(test)]
 mod money_input_skin_tests;
 
 #[cfg(test)]
